@@ -717,6 +717,12 @@ The `NoiseTransport` requires you to pass an initial time, a transport function,
 
 An optional realization `rv` may be given. The realization `rv` is used in the first time an `AbstractRODEProblem` is solved. Subsequent runs of the same problem will draw a different realization from the random variable `RV`, unless `reseed` is set to false. In the case of a `NoiseProblem`, however, a new realization will happen at the first run already, and, in this case, `rv` can be regarded as a realization prototype, which is necessary in the case of a random vector.
 
+Pass `sample_initial = true` to `NoiseTransport(t0, W, RV, rv, Z; ...)` to draw a
+realization at construction. The default is `false`. For an array realization, the
+sampler writes to a private copy of `rv`. The constructor evaluates `W` and any `Z`
+at `t0` with the new realization and `u = p = nothing`. For in-place transport,
+`noise_prototype` supplies the output buffer shape.
+
 As a first example, let us implement the Gaussian noise `W(t) = sin(Yt)`, where `Y` is a normal random variable.
 
 ```julia
@@ -787,18 +793,26 @@ mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType,
     function NoiseTransport{iip}(t0, W, RV, rv, Z = nothing;
             rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
             reset = true, reseed = true,
-            noise_prototype = W(nothing, nothing, t0, rv)) where {iip}
+            noise_prototype = nothing, initialize_from_realization = false) where {iip}
+        if noise_prototype === nothing || (initialize_from_realization && !iip)
+            noise_prototype = W(nothing, nothing, t0, rv)
+        end
         curt = t0
         dt = t0
         curW = copy(noise_prototype)
-        dW = copy(noise_prototype)
-        if Z === nothing
-            curZ = nothing
-            dZ = nothing
-        else
-            curZ = copy(noise_prototype)
-            dZ = copy(noise_prototype)
+        curZ = Z === nothing ? nothing : copy(noise_prototype)
+        if initialize_from_realization
+            if iip
+                W(curW, nothing, nothing, t0, rv)
+                if Z !== nothing
+                    Z(curZ, nothing, nothing, t0, rv)
+                end
+            elseif Z !== nothing
+                curZ = Z(nothing, nothing, t0, rv)
+            end
         end
+        dW = copy(curW)
+        dZ = curZ === nothing ? nothing : copy(curZ)
 
         new{typeof(noise_prototype), ndims(noise_prototype), typeof(W), typeof(Z),
             typeof(curt), typeof(curW), typeof(curZ), typeof(RV), typeof(rv), typeof(rng),
@@ -834,16 +848,20 @@ end
 
 function NoiseTransport(t0, W, RV, rv, Z = nothing;
         rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)), reset = true,
-        reseed = true, kwargs...)
+        reseed = true, sample_initial = false, kwargs...)
     iip = DiffEqBase.isinplace(W, 5)
 
-    if rv isa AbstractArray
-        RV(rng, rv)
-    else
-        rv = RV(rng)
+    if sample_initial
+        if rv isa AbstractArray
+            rv = recursivecopy(rv)
+            RV(rng, rv)
+        else
+            rv = RV(rng)
+        end
     end
 
-    NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, kwargs...)
+    NoiseTransport{iip}(t0, W, RV, rv, Z;
+        rng, reset, reseed, kwargs..., initialize_from_realization = sample_initial)
 end
 
 function NoiseTransport(t0, W, RV; rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
