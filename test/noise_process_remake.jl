@@ -11,14 +11,28 @@
     end
     W2 = copy(W)
     for prop in propertynames(W)
-        @test getfield(W, prop) === getfield(W2, prop)
+        original = getfield(W, prop)
+        copied = getfield(W2, prop)
+        if original isa RSWM
+            @test (original.discard_length, original.adaptivealg) == (copied.discard_length, copied.adaptivealg)
+        elseif ismutable(original)
+            @test original !== copied
+        else
+            @test original === copied
+        end
     end
     rng2 = Random.Xoshiro(43)
     W3 = remake(W2, rng = rng2)
     @test W3.rng === rng2
-    W.rng = rng2
-    for prop in propertynames(W)
-        @test getfield(W, prop) === getfield(W3, prop)
+    for prop in propertynames(W2)
+        prop === :rng && continue
+        original = getfield(W2, prop)
+        remade = getfield(W3, prop)
+        if ismutable(original)
+            @test original !== remade
+        else
+            @test original === remade
+        end
     end
 end
 

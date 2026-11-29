@@ -262,24 +262,54 @@ for WType in (NoiseProcess, NoiseWrapper), PType in (NoiseApproximation, NoiseGr
 end
 
 function Base.similar(np::NoiseProcess, ::Type{NoiseProcess} = NoiseProcess)
-    NoiseProcess{isinplace(np)}(0.0, 0.0, np.Z isa AbstractVector ? np.Z[1] : np.Z, np.dist,
-                                np.bridge;
-                                rswm = np.rswm, save_everystep = np.save_everystep,
-                                rng = deepcopy(np.rng),
-                                reset = np.reset, reseed = np.reseed,
-                                continuous = np.continuous,
-                                cache = np.cache)
+    return NoiseProcess{isinplace(np)}(
+        0.0, 0.0, np.Z isa AbstractVector ? np.Z[1] : np.Z, np.dist,
+        np.bridge;
+        rswm = np.rswm, save_everystep = np.save_everystep,
+        rng = deepcopy(np.rng),
+        reset = np.reset, reseed = np.reseed,
+        continuous = np.continuous,
+        cache = np.cache
+    )
 end
 
-function SciMLBase.remake(np::NoiseProcess; kwargs...)
-    np_new = copy(np)
-    inits = (t0 = :t, W0 = :W, Z0 = :Z)
-    for kwarg in kwargs
-        if first(kwarg) in keys(inits)
-            setfield!(np_new, inits[first(kwarg)], [second(kwarg)])
-        else
-            setfield!(np_new, kwarg...)
+function remake(np::NoiseProcess; rng = np.rng, kwargs...)
+    if any(key -> haskey(kwargs, key), (:t0, :W0, :Z0))
+        t0 = get(kwargs, :t0, first(np.t))
+        W0 = get(kwargs, :W0, first(np.W))
+        Z0 = get(kwargs, :Z0, np.Z === nothing ? nothing : first(np.Z))
+
+        # Preserve aliases between the distribution, bridge, and cache.
+        dist, bridge, covariance, rswm, cache, saved_rng = deepcopy(
+            (
+                np.dist, np.bridge, np.covariance, np.rswm, np.cache,
+                rng === np.rng ? rng : nothing,
+            )
+        )
+        result = NoiseProcess{isinplace(np)}(
+            t0, W0, Z0, dist, bridge;
+            covariance, rswm, cache, rng = rng === np.rng ? saved_rng : rng,
+            np.save_everystep, np.reset, np.reseed, np.continuous
+        )
+    else
+        result = deepcopy(np)
+        if rng !== np.rng
+            result = remake_noise_rng(result, rng)
         end
     end
-    np_new
+
+    for (name, value) in kwargs
+        name in (:t0, :W0, :Z0) && continue
+        setfield!(result, name, value)
+    end
+    return result
+end
+
+function remake_noise_rng(
+        np::NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C},
+        rng
+    ) where {T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C}
+    rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
+    fields = map(name -> name === :rng ? rng : getfield(np, name), fieldnames(typeof(np)))
+    return NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C, typeof(rng)}(fields...)
 end
