@@ -823,6 +823,8 @@ NoiseTransport(t0,
 - `rng`: Random number generator used to draw realizations.
 - `reset`: Whether solving a problem resets the process.
 - `reseed`: Whether a new realization is drawn when the process is reseeded.
+- `sample_initial`: Whether to draw a realization at construction when `rv` is supplied.
+  Defaults to `false`.
 - `noise_prototype`: Initial output shape for in-place transport functions.
 
 # Fields
@@ -841,6 +843,13 @@ needs to be set.
 The `NoiseTransport` requires you to pass an initial time, a transport function, and a random variable. The random variable can be either out-of-place or in-place. It is assumed it is out-of-place when the realization is a subtype of `Number`, and in-place, when it is a subtype of `AbstractArray`. Here, a random variable is any function that accepts a random number generator, in the out-of-place case (e.g. `rand(rng)`), or a random number generator and a realization to be mutated (e.g. `rand!(rng, rv)`).
 
 An optional realization `rv` may be given. The realization `rv` is used in the first time an `AbstractRODEProblem` is solved. Subsequent runs of the same problem will draw a different realization from the random variable `RV`, unless `reseed` is set to false. In the case of a `NoiseProblem`, however, a new realization will happen at the first run already, and, in this case, `rv` can be regarded as a realization prototype, which is necessary in the case of a random vector.
+
+With `sample_initial = true`, an array sampler writes to a private copy of `rv`.
+The constructor evaluates `W` and any `Z` at `t0` with the new realization and
+`u = p = nothing`. For in-place transport, `noise_prototype` supplies the output
+buffer shape. Solving a `NoiseProblem` with `reset = true` replaces the
+construction-time draw, even with `reseed = false`. Use `reset = false` to keep
+the construction-time realization for that solve.
 
 As a first example, let us implement the Gaussian noise `W(t) = sin(Yt)`, where `Y` is a normal random variable.
 
@@ -913,20 +922,41 @@ mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType,
             t0, W, RV, rv, Z = nothing;
             rng = Random.default_rng(),
             reset = true, reseed = true,
-            noise_prototype = W(nothing, nothing, t0, rv)
+            sample_initial_realization = false,
+            noise_prototype = sample_initial_realization ? nothing : W(nothing, nothing, t0, rv),
+            noise_prototype_z = nothing
         ) where {iip}
         rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
+        if sample_initial_realization
+            if rv isa AbstractArray
+                rv = recursivecopy(rv)
+                RV(rng, rv)
+            else
+                rv = RV(rng)
+            end
+            if !iip || noise_prototype === nothing
+                noise_prototype = W(nothing, nothing, t0, rv)
+            end
+        end
+
         curt = t0
         dt = t0
         curW = copy(noise_prototype)
-        dW = copy(noise_prototype)
-        if Z === nothing
-            curZ = nothing
-            dZ = nothing
+        curZ = if Z === nothing
+            nothing
+        elseif sample_initial_realization && !iip
+            copy(Z(nothing, nothing, t0, rv))
         else
-            curZ = copy(noise_prototype)
-            dZ = copy(noise_prototype)
+            copy(something(noise_prototype_z, noise_prototype))
         end
+        if sample_initial_realization && iip
+            W(curW, nothing, nothing, t0, rv)
+            if Z !== nothing
+                Z(curZ, nothing, nothing, t0, rv)
+            end
+        end
+        dW = copy(curW)
+        dZ = curZ === nothing ? nothing : copy(curZ)
 
         return new{
             eltype(eltype(noise_prototype)), ndims(noise_prototype) + 1,
@@ -968,10 +998,13 @@ end
 function NoiseTransport(
         t0, W, RV, rv, Z = nothing;
         rng = Random.default_rng(), reset = true,
-        reseed = true, kwargs...
+        reseed = true, sample_initial = false, kwargs...
     )
     iip = DiffEqBase.isinplace(W, 5)
-    return NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, kwargs...)
+    return NoiseTransport{iip}(
+        t0, W, RV, rv, Z; rng, reset, reseed, kwargs...,
+        sample_initial_realization = sample_initial
+    )
 end
 
 function NoiseTransport(

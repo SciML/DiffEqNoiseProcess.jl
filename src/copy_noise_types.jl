@@ -97,7 +97,7 @@ function Base.copy(W::NoiseTransport)
         W.t0, W.W, W.RV, W.rv, W.Z;
         rng = W.rng,
         reset = W.reset, reseed = W.reseed,
-        noise_prototype = W.curW
+        noise_prototype = W.curW, noise_prototype_z = W.curZ
     )
     return copy!(Wnew, W)
 end

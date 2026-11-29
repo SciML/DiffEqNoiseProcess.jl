@@ -68,3 +68,195 @@
 
     @test_nowarn NoiseTransport(t0, f!, RV!, rv, noise_prototype = zeros(3))
 end
+
+@testset "NoiseTransport initial realization" begin
+    t0, dt = 1.0, 0.25
+    scalar_transport(u, p, t, rv) = (1 + t) * rv
+    vector_transport(u, p, t, rv) = (1 + t) * only(rv)
+    function transport!(out, u, p, t, rv)
+        out[1] = vector_transport(u, p, t, rv)
+        return nothing
+    end
+    sample(calls) = rng -> begin
+        calls[] += 1
+        return rand(rng)
+    end
+    sample!(calls) = (rng, rv) -> begin
+        rv[1] = sample(calls)(rng)
+        return nothing
+    end
+
+    @testset "Explicit scalar realization" begin
+        rng = Xoshiro(42)
+        rng_before = copy(rng)
+        calls = Ref(0)
+
+        noise = NoiseTransport(
+            t0, scalar_transport, sample(calls), 2.0; rng, reseed = false
+        )
+        calculate_step!(noise, dt, nothing, nothing)
+
+        @test noise.rv == 2.0
+        @test noise.dW ≈ 0.5
+        @test calls[] == 0
+        @test copy(rng) == rng_before
+    end
+
+    @testset "Explicit in-place realization" begin
+        rng = Xoshiro(42)
+        rng_before = copy(rng)
+        calls = Ref(0)
+
+        noise = NoiseTransport(
+            t0, transport!, sample!(calls), [2.0];
+            rng, reseed = false, noise_prototype = [4.0]
+        )
+        @test noise.curW == [4.0]
+        calculate_step!(noise, dt, nothing, nothing)
+
+        @test noise.rv == [2.0]
+        @test noise.dW ≈ [0.5]
+        @test calls[] == 0
+        @test copy(rng) == rng_before
+    end
+
+    @testset "Shared realization buffer" begin
+        rv = [2.0]
+        calls = Ref(0)
+        sampler! = sample!(calls)
+        first_noise = NoiseTransport(
+            t0, vector_transport, sampler!, rv;
+            rng = Xoshiro(42), reseed = false
+        )
+        first_rv = copy(first_noise.rv)
+        calculate_step!(first_noise, dt, nothing, nothing)
+        first_increment = first_noise.dW
+
+        NoiseTransport(
+            t0, vector_transport, sampler!, rv; rng = Xoshiro(43), reseed = false
+        )
+        calculate_step!(first_noise, dt, nothing, nothing)
+
+        @test rv == [2.0]
+        @test first_noise.rv == first_rv == [2.0]
+        @test first_increment ≈ 0.5
+        @test first_noise.dW ≈ 0.5
+        @test first_noise.dW ≈ first_increment
+        @test calls[] == 0
+    end
+
+    @testset "Sampled scalar realization" begin
+        rng = Xoshiro(42)
+        rng_expected = copy(rng)
+        expected_rv = rand(rng_expected)
+        calls = Ref(0)
+        auxiliary_transport(u, p, t, rv) = -scalar_transport(u, p, t, rv)
+
+        noise = NoiseTransport(
+            t0, scalar_transport, sample(calls), 2.0, auxiliary_transport;
+            rng, reseed = false, sample_initial = true, noise_prototype = 4.0
+        )
+        @test noise.curW == (1 + t0) * expected_rv
+        @test noise.curZ == -(1 + t0) * expected_rv
+        calculate_step!(noise, dt, nothing, nothing)
+
+        @test noise.rv == expected_rv
+        @test noise.dW ≈ dt * expected_rv
+        @test noise.dZ ≈ -dt * expected_rv
+        @test calls[] == 1
+        @test copy(rng) == rng_expected
+    end
+
+    @testset "Sampling with the default RNG" begin
+        rng_before = copy(Random.default_rng())
+        rng_expected = copy(rng_before)
+        expected_rv = rand(rng_expected)
+
+        noise = NoiseTransport(t0, scalar_transport, rand, 2.0; sample_initial = true)
+        @test copy(Random.default_rng()) == rng_before
+        @test noise.rv == expected_rv
+        @test noise.rng == rng_expected
+    end
+
+    @testset "Mixed primary and auxiliary output types" begin
+        calls = Ref(0)
+        sampler = rng -> begin
+            calls[] += 1
+            return 1.0 + calls[]
+        end
+        auxiliary_transport(u, p, t, rv) = Float32(-scalar_transport(u, p, t, rv))
+        noise = NoiseTransport(
+            t0, scalar_transport, sampler, 0.0, auxiliary_transport;
+            rng = Xoshiro(42), reseed = false, sample_initial = true
+        )
+        @test noise.curW === 4.0
+        @test noise.curZ === -4.0f0
+        calculate_step!(noise, dt, nothing, nothing)
+
+        @testset "Copy" begin
+            copied = copy(noise)
+            @test typeof(copied) === typeof(noise)
+            @test copied.curZ === -4.0f0
+            @test copied.dZ === -0.5f0
+            @test calls[] == 1
+        end
+
+        @testset "Solve with reset" begin
+            sol = solve(NoiseProblem(noise, (t0, t0 + dt)); dt)
+            @test calls[] == 2
+            @test sol.rv == 3.0
+            @test sol.curW === 6.75
+            @test sol.curZ === -6.75f0
+            @test noise.rv == 2.0
+        end
+    end
+
+    @testset "Reused auxiliary output buffer" begin
+        buffer = zeros(1)
+        primary_transport(u, p, t, rv) = [scalar_transport(u, p, t, rv)]
+        function auxiliary_transport(u, p, t, rv)
+            buffer[1] = -scalar_transport(u, p, t, rv)
+            return buffer
+        end
+        noise = NoiseTransport(
+            t0, primary_transport, rng -> 2.0, 0.0, auxiliary_transport;
+            rng = Xoshiro(42), sample_initial = true
+        )
+
+        @test noise.curZ == [-4.0]
+        @test noise.curZ !== buffer
+        calculate_step!(noise, dt, nothing, nothing)
+        @test noise.curZ == [-4.0]
+        @test noise.dZ ≈ [-0.5]
+    end
+
+    @testset "Sampled in-place realization" begin
+        rv = [2.0]
+        prototype = [4.0]
+        rng = Xoshiro(42)
+        rng_expected = copy(rng)
+        expected_rv = rand(rng_expected)
+        calls = Ref(0)
+        function auxiliary_transport!(out, u, p, t, rv)
+            out[1] = -vector_transport(u, p, t, rv)
+            return nothing
+        end
+
+        noise = NoiseTransport(
+            t0, transport!, sample!(calls), rv, auxiliary_transport!;
+            rng, reseed = false, sample_initial = true, noise_prototype = prototype
+        )
+        @test noise.curW == [(1 + t0) * expected_rv]
+        @test noise.curZ == [-(1 + t0) * expected_rv]
+        calculate_step!(noise, dt, nothing, nothing)
+
+        @test noise.rv == [expected_rv]
+        @test noise.rv !== rv
+        @test rv == [2.0]
+        @test prototype == [4.0]
+        @test noise.dW ≈ [dt * expected_rv]
+        @test noise.dZ ≈ [-dt * expected_rv]
+        @test calls[] == 1
+        @test copy(rng) == rng_expected
+    end
+end
