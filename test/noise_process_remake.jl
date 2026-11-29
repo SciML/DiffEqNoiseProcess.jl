@@ -505,6 +505,10 @@ end
         rebuilt = remake(source; W0 = ones(3), Z0 = ones(3))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
         @test size(rebuilt.dW) == size(rebuilt.dZ) == (3,)
+        broadcastable = remake(source; W0 = ones(1), Z0 = ones(3))
+        calculate_step!(broadcastable, 0.25, nothing, nothing)
+        @test size(broadcastable.dW) == (1,)
+        @test size(broadcastable.dZ) == (3,)
     end
 
     for source in (

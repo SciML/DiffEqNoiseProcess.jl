@@ -355,15 +355,10 @@ end
 
 check_remake_prototypes(dist, W0, Z0) = nothing
 
-function require_matching_remake_axes(W0, Z0)
-    if Z0 !== nothing && axes(Z0) != axes(W0)
-        throw(DimensionMismatch("Z0 must match the axes of W0 for this noise distribution"))
-    end
-    return nothing
-end
-
 function check_remake_prototypes(dist::Union{CompoundPoissonProcess, CompoundPoissonProcess!}, W0, Z0)
-    require_matching_remake_axes(W0, Z0)
+    if Z0 !== nothing && axes(Z0) != axes(W0)
+        throw(DimensionMismatch("Z0 must match the axes of W0 for a compound Poisson process"))
+    end
     if !(dist isa CompoundPoissonProcess! && dist.computerates) && axes(W0) != axes(dist.currate)
         throw(DimensionMismatch("W0 must match the retained compound Poisson rate axes"))
     end
@@ -377,18 +372,28 @@ function check_remake_prototypes(dist::GeometricBrownianMotion, W0, Z0)
     return nothing
 end
 
-function check_remake_prototypes(dist::GeometricBrownianMotion!, W0, Z0)
-    require_matching_remake_axes(W0, Z0)
-    if Broadcast.combine_axes(W0, dist.μ, dist.σ) != axes(W0)
-        throw(DimensionMismatch("W0 must accommodate the retained geometric Brownian parameters"))
+function check_remake_broadcast(name, prototype, inplace, inputs...)
+    target = axes(prototype)
+    for input in inputs, (dimension, axis) in pairs(axes(input))
+        if length(axis) == 1 && (inplace || dimension <= length(target))
+            continue
+        end
+        if dimension > length(target) || axis != target[dimension]
+            throw(DimensionMismatch("$name cannot accommodate the retained noise parameters or primary prototype"))
+        end
     end
     return nothing
 end
 
+function check_remake_prototypes(dist::GeometricBrownianMotion!, W0, Z0)
+    check_remake_broadcast(:W0, W0, true, dist.μ, dist.σ)
+    Z0 === nothing || check_remake_broadcast(:Z0, Z0, true, W0, dist.μ, dist.σ)
+    return nothing
+end
+
 function check_remake_prototypes(dist::Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!}, W0, Z0)
-    require_matching_remake_axes(W0, Z0)
-    if Broadcast.combine_axes(W0, dist.Θ, dist.μ, dist.σ) != axes(W0)
-        throw(DimensionMismatch("W0 must accommodate the retained Ornstein–Uhlenbeck parameters"))
-    end
+    inplace = dist isa OrnsteinUhlenbeck!
+    check_remake_broadcast(:W0, W0, inplace, dist.Θ, dist.μ, dist.σ)
+    Z0 === nothing || check_remake_broadcast(:Z0, Z0, inplace, W0, dist.Θ, dist.μ, dist.σ)
     return nothing
 end
