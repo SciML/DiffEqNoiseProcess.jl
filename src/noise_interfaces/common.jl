@@ -261,23 +261,30 @@ for WType in (NoiseProcess, NoiseWrapper), PType in (NoiseApproximation, NoiseGr
     end
 end
 
-function Base.similar(np::NoiseProcess, ::Type{NoiseProcess} = NoiseProcess)
-    return NoiseProcess{isinplace(np)}(
-        0.0, 0.0, np.Z isa AbstractVector ? np.Z[1] : np.Z, np.dist,
-        np.bridge;
-        rswm = np.rswm, save_everystep = np.save_everystep,
-        rng = deepcopy(np.rng),
-        reset = np.reset, reseed = np.reseed,
-        continuous = np.continuous,
-        cache = np.cache
-    )
-end
+"""
+    remake(np::NoiseProcess; rng, t0, W0, Z0, save_everystep, reset, reseed)
 
+Clone a noise process with independent stepping state. Supplying any of `t0`,
+`W0`, or `Z0` starts a fresh trajectory. Omitted initial values come from the
+source's first saved point. A conditioned process can restart at its original
+initial values. Construct a new bridge to change those values.
+"""
 function remake(np::NoiseProcess; rng = np.rng, kwargs...)
-    if any(key -> haskey(kwargs, key), (:t0, :W0, :Z0))
-        t0 = get(kwargs, :t0, first(np.t))
-        W0 = get(kwargs, :W0, first(np.W))
-        Z0 = get(kwargs, :Z0, np.Z === nothing ? nothing : first(np.Z))
+    initial_keys = (:t0, :W0, :Z0)
+    option_keys = (:save_everystep, :reset, :reseed)
+    for name in keys(kwargs)
+        if !(name in initial_keys || name in option_keys)
+            throw(ArgumentError("unsupported NoiseProcess remake keyword: $name"))
+        end
+    end
+
+    if any(key -> haskey(kwargs, key), initial_keys)
+        original = (first(np.t), first(np.W), np.Z === nothing ? nothing : first(np.Z))
+        initial = map((key, value) -> get(kwargs, key, value), initial_keys, original)
+        conditioned = !isempty(np.reinitS₁)
+        if conditioned && (typeof(initial) !== typeof(original) || !isequal(initial, original))
+            throw(ArgumentError("cannot change the initial conditions of a conditioned NoiseProcess; construct a new bridge instead"))
+        end
 
         # Preserve aliases between the distribution, bridge, and cache.
         dist, bridge, covariance, rswm, cache, saved_rng = deepcopy(
@@ -287,10 +294,14 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
             )
         )
         result = NoiseProcess{isinplace(np)}(
-            t0, W0, Z0, dist, bridge;
+            initial..., dist, bridge;
             covariance, rswm, cache, rng = rng === np.rng ? saved_rng : rng,
             np.save_everystep, np.reset, np.reseed, np.continuous
         )
+        if conditioned
+            result.reinitS₁ = deepcopy(np.reinitS₁)
+            result.S₁ = deepcopy(result.reinitS₁)
+        end
     else
         result = deepcopy(np)
         if rng !== np.rng
@@ -298,9 +309,8 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         end
     end
 
-    for (name, value) in kwargs
-        name in (:t0, :W0, :Z0) && continue
-        setfield!(result, name, value)
+    for name in option_keys
+        haskey(kwargs, name) && setfield!(result, name, kwargs[name])
     end
     return result
 end
