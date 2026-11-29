@@ -227,6 +227,12 @@ end
     accept_step!(rebuilt, 0.5, nothing, nothing, false)
     @test rebuilt.curW ≈ endpoint
     @test only(inplace.reinitS₁.data)[2] == endpoint - initial
+
+    reinit!(rebuilt, 0.5; setup_next = true)
+    accept_step!(rebuilt, 0.5, nothing, nothing)
+    accept_step!(rebuilt, 0.5, nothing, nothing, false)
+    @test rebuilt.curW ≈ endpoint
+
     reinit!(rebuilt, 1.0; setup_next = true)
     accept_step!(rebuilt, 1.0, nothing, nothing, false)
     @test rebuilt.curW == endpoint

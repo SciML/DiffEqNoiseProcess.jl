@@ -21,7 +21,9 @@ function DiffEqBase.reinit!(
     elseif W isa NoiseProcess
         ResettableStacks.reset!(W.S₁)
         while length(W.S₁) < length(W.reinitS₁)
-            push!(W.S₁, W.reinitS₁.data[W.S₁.cur + 1])
+            increment = W.reinitS₁.data[W.S₁.cur + 1]
+            # In-place steps mutate the increments in S₁.
+            push!(W.S₁, isinplace(W) ? deepcopy(increment) : increment)
         end
         ResettableStacks.reset!(W.S₂)
     end
