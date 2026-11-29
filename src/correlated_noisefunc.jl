@@ -18,7 +18,7 @@ function (dist::CorrelatedWienerDist{true})(rand_vec, W, dt, u, p, t, rng)
     return mul!(rand_vec, dist.factor, b)
 end
 
-function check_correlated_remake_prototypes(dist::CorrelatedWienerDist{iip}, W0, Z0) where {iip}
+function check_remake_prototypes(dist::CorrelatedWienerDist{iip}, W0, Z0) where {iip}
     rows, columns = size(dist.factor)
     rows == columns || throw(DimensionMismatch("the retained covariance factor must be square"))
     for (name, prototype) in ((:W0, W0), (:Z0, Z0))

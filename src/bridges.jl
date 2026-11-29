@@ -66,7 +66,7 @@ function BrownianBridge!(t0, tend, W0, Wh, Z0 = nothing, Zh = nothing; kwargs...
     else
         Zh = nothing
     end
-    push!(W.S₁, (h, Wh, Zh))
+    push!(W.S₁, deepcopy((h, Wh, Zh)))
     push!(W.reinitS₁, deepcopy((h, Wh, Zh)))
     return W
 end
@@ -144,7 +144,7 @@ function GeometricBrownianBridge!(
     else
         Zh = nothing
     end
-    push!(W.S₁, (h, Wh, Zh))
+    push!(W.S₁, deepcopy((h, Wh, Zh)))
     push!(W.reinitS₁, deepcopy((h, Wh, Zh)))
     return W
 end
@@ -204,7 +204,7 @@ function CompoundPoissonBridge!(rate, t0, tend, W0, Wh; rswm = RSWM(), kwargs...
     W = CompoundPoissonProcess!(rate, t0, W0; rswm = rswm, kwargs...)
     h = tend - t0
     Wh .-= W0
-    push!(W.S₁, (h, Wh, nothing))
+    push!(W.S₁, deepcopy((h, Wh, nothing)))
     push!(W.reinitS₁, deepcopy((h, Wh, nothing)))
     return W
 end
@@ -267,7 +267,7 @@ function OrnsteinUhlenbeckBridge!(Θ, μ, σ, t0, tend, W0, Wend, Z0 = nothing; 
     ou = OrnsteinUhlenbeckProcess!(Θ, μ, σ, t0, W0, Z0; kwargs...)
     h = tend - t0
     Wh = Wend .- W0
-    push!(ou.S₁, (h, Wh, nothing))
+    push!(ou.S₁, deepcopy((h, Wh, nothing)))
     push!(ou.reinitS₁, deepcopy((h, Wh, nothing)))
     return ou
 end

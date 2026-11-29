@@ -21,9 +21,18 @@ function DiffEqBase.reinit!(
     elseif W isa NoiseProcess
         ResettableStacks.reset!(W.S₁)
         while length(W.S₁) < length(W.reinitS₁)
-            increment = W.reinitS₁.data[W.S₁.cur + 1]
-            # In-place steps mutate the increments in S₁.
-            push!(W.S₁, isinplace(W) ? deepcopy(increment) : increment)
+            index = W.S₁.cur + 1
+            checkpoint = W.reinitS₁.data[index]
+            if !isinplace(W)
+                push!(W.S₁, checkpoint)
+            elseif index <= length(W.S₁.data) &&
+                    W.S₁.data[index][2] !== checkpoint[2] &&
+                    (checkpoint[3] === nothing || W.S₁.data[index][3] !== checkpoint[3])
+                ResettableStacks.copyat_or_push!(W.S₁, checkpoint)
+            else
+                # Allocate a private slot if the stack has none or it aliases the checkpoint.
+                push!(W.S₁, deepcopy(checkpoint))
+            end
         end
         ResettableStacks.reset!(W.S₂)
     end
@@ -269,7 +278,11 @@ end
 Clone a noise process with independent stepping state. Supplying any of `t0`,
 `W0`, or `Z0` starts a fresh trajectory. Omitted initial values come from the
 source's first saved point. A conditioned process can restart at its original
-initial values. Construct a new bridge to change those values.
+initial values. Construct a new bridge to change those values. A compound
+Poisson remake can resize the rate buffer of an in-place process that recomputes
+its rates. The rate callback must support the new buffer. Other compound Poisson
+remakes keep the rate buffer's axes, and any auxiliary prototype must match the
+primary prototype.
 
 Omitting `rng` or supplying the source's RNG copies its state. A distinct
 supplied RNG is retained by reference, so remakes given the same instance share
@@ -284,6 +297,7 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         end
     end
 
+    rng = rng === np.rng || rng isa Random.TaskLocalRNG ? copy(rng) : rng
     if any(key -> haskey(kwargs, key), initial_keys)
         original = (first(np.t), first(np.W), np.Z === nothing ? nothing : first(np.Z))
         initial = map((key, value) -> get(kwargs, key, value), initial_keys, original)
@@ -292,20 +306,27 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
             throw(ArgumentError("cannot change the initial conditions of a conditioned NoiseProcess; construct a new bridge instead"))
         end
 
-        if np.dist isa CorrelatedWienerDist
-            check_correlated_remake_prototypes(np.dist, initial[2], initial[3])
+        W0, Z0 = initial[2], initial[3]
+        if isinplace(np)
+            for (name, prototype) in ((:W0, W0), (:Z0, Z0))
+                if prototype isa Union{Number, SArray, AbstractRange}
+                    throw(ArgumentError("$name must support mutation for an in-place NoiseProcess"))
+                end
+            end
         end
+        check_remake_prototypes(np.dist, W0, Z0)
 
         # Preserve aliases between the distribution, bridge, and cache.
-        dist, bridge, covariance, rswm, cache, saved_rng = deepcopy(
-            (
-                np.dist, np.bridge, np.covariance, np.rswm, np.cache,
-                rng === np.rng ? rng : nothing,
-            )
-        )
+        dist, bridge, covariance, rswm, cache =
+            deepcopy((np.dist, np.bridge, np.covariance, np.rswm, np.cache))
+        if dist isa CompoundPoissonProcess! && dist.computerates
+            rebuilt = CompoundPoissonProcess!{typeof(dist.rate), typeof(W0)}(dist.rate, copy(W0), true)
+            cache = cache === dist ? rebuilt : cache
+            dist = rebuilt
+        end
         result = NoiseProcess{isinplace(np)}(
             initial..., dist, bridge;
-            covariance, rswm, cache, rng = rng === np.rng ? saved_rng : rng,
+            covariance, rswm, cache, rng,
             np.save_everystep, np.reset, np.reseed, np.continuous
         )
         if conditioned
@@ -313,10 +334,7 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
             result.S₁ = deepcopy(result.reinitS₁)
         end
     else
-        result = deepcopy(np)
-        if rng !== np.rng
-            result = remake_noise_rng(result, rng)
-        end
+        result = clone_noise_process(np, rng)
     end
 
     for name in option_keys
@@ -325,11 +343,52 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
     return result
 end
 
-function remake_noise_rng(
+function clone_noise_process(
         np::NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C},
         rng
     ) where {T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C}
-    rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
-    fields = map(name -> name === :rng ? rng : getfield(np, name), fieldnames(typeof(np)))
+    names = fieldnames(typeof(np))
+    state = deepcopy(map(name -> name === :rng ? nothing : getfield(np, name), names))
+    fields = map((name, value) -> name === :rng ? rng : value, names, state)
     return NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C, typeof(rng)}(fields...)
+end
+
+check_remake_prototypes(dist, W0, Z0) = nothing
+
+function require_matching_remake_axes(W0, Z0)
+    if Z0 !== nothing && axes(Z0) != axes(W0)
+        throw(DimensionMismatch("Z0 must match the axes of W0 for this noise distribution"))
+    end
+    return nothing
+end
+
+function check_remake_prototypes(dist::Union{CompoundPoissonProcess, CompoundPoissonProcess!}, W0, Z0)
+    require_matching_remake_axes(W0, Z0)
+    if !(dist isa CompoundPoissonProcess! && dist.computerates) && axes(W0) != axes(dist.currate)
+        throw(DimensionMismatch("W0 must match the retained compound Poisson rate axes"))
+    end
+    return nothing
+end
+
+function check_remake_prototypes(dist::GeometricBrownianMotion, W0, Z0)
+    if !(W0 isa Number && (Z0 === nothing || Z0 isa Number))
+        throw(ArgumentError("out-of-place geometric Brownian motion requires scalar initial values"))
+    end
+    return nothing
+end
+
+function check_remake_prototypes(dist::GeometricBrownianMotion!, W0, Z0)
+    require_matching_remake_axes(W0, Z0)
+    if Broadcast.combine_axes(W0, dist.μ, dist.σ) != axes(W0)
+        throw(DimensionMismatch("W0 must accommodate the retained geometric Brownian parameters"))
+    end
+    return nothing
+end
+
+function check_remake_prototypes(dist::Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!}, W0, Z0)
+    require_matching_remake_axes(W0, Z0)
+    if Broadcast.combine_axes(W0, dist.Θ, dist.μ, dist.σ) != axes(W0)
+        throw(DimensionMismatch("W0 must accommodate the retained Ornstein–Uhlenbeck parameters"))
+    end
+    return nothing
 end
