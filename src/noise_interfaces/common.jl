@@ -372,28 +372,38 @@ function check_remake_prototypes(dist::GeometricBrownianMotion, W0, Z0)
     return nothing
 end
 
-function check_remake_broadcast(name, prototype, inplace, inputs...)
+function check_remake_broadcast(name, prototype, inputs...)
     target = axes(prototype)
     for input in inputs, (dimension, axis) in pairs(axes(input))
-        if length(axis) == 1 && (inplace || dimension <= length(target))
-            continue
-        end
-        if dimension > length(target) || axis != target[dimension]
+        if dimension > length(target) || (axis != target[dimension] && length(axis) != 1)
             throw(DimensionMismatch("$name cannot accommodate the retained noise parameters or primary prototype"))
         end
     end
     return nothing
 end
 
-function check_remake_prototypes(dist::GeometricBrownianMotion!, W0, Z0)
-    check_remake_broadcast(:W0, W0, true, dist.μ, dist.σ)
-    Z0 === nothing || check_remake_broadcast(:Z0, Z0, true, W0, dist.μ, dist.σ)
+function check_remake_inplace_axes(name, prototype, inputs...)
+    # The in-place samplers use FastBroadcast with fixed axes.
+    if !all(input -> isempty(axes(input)) || axes(input) == axes(prototype), inputs)
+        throw(DimensionMismatch("$name must match the axes of the retained noise parameters or primary prototype"))
+    end
     return nothing
 end
 
-function check_remake_prototypes(dist::Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!}, W0, Z0)
-    inplace = dist isa OrnsteinUhlenbeck!
-    check_remake_broadcast(:W0, W0, inplace, dist.Θ, dist.μ, dist.σ)
-    Z0 === nothing || check_remake_broadcast(:Z0, Z0, inplace, W0, dist.Θ, dist.μ, dist.σ)
+function check_remake_prototypes(dist::GeometricBrownianMotion!, W0, Z0)
+    check_remake_inplace_axes(:W0, W0, dist.μ, dist.σ)
+    Z0 === nothing || check_remake_inplace_axes(:Z0, Z0, W0, dist.μ, dist.σ)
+    return nothing
+end
+
+function check_remake_prototypes(dist::OrnsteinUhlenbeck!, W0, Z0)
+    check_remake_inplace_axes(:W0, W0, dist.Θ, dist.μ, dist.σ)
+    Z0 === nothing || check_remake_inplace_axes(:Z0, Z0, W0, dist.Θ, dist.μ, dist.σ)
+    return nothing
+end
+
+function check_remake_prototypes(dist::OrnsteinUhlenbeck, W0, Z0)
+    check_remake_broadcast(:W0, W0, dist.Θ, dist.μ, dist.σ)
+    Z0 === nothing || check_remake_broadcast(:Z0, Z0, W0, dist.Θ, dist.μ, dist.σ)
     return nothing
 end

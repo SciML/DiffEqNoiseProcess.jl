@@ -485,7 +485,7 @@ end
 
 @testset "Distribution prototype checks" begin
     using DiffEqNoiseProcess, Test
-    using SciMLBase: remake
+    using SciMLBase: isinplace, remake
 
     wiener = WienerProcess!(0.0, ones(2))
     @test_throws ArgumentError remake(wiener; W0 = 1.0)
@@ -505,10 +505,14 @@ end
         rebuilt = remake(source; W0 = ones(3), Z0 = ones(3))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
         @test size(rebuilt.dW) == size(rebuilt.dZ) == (3,)
-        broadcastable = remake(source; W0 = ones(1), Z0 = ones(3))
-        calculate_step!(broadcastable, 0.25, nothing, nothing)
-        @test size(broadcastable.dW) == (1,)
-        @test size(broadcastable.dZ) == (3,)
+        if isinplace(source)
+            @test_throws DimensionMismatch remake(source; W0 = ones(1), Z0 = ones(3))
+        else
+            broadcastable = remake(source; W0 = ones(1), Z0 = ones(3))
+            calculate_step!(broadcastable, 0.25, nothing, nothing)
+            @test size(broadcastable.dW) == (1,)
+            @test size(broadcastable.dZ) == (3,)
+        end
     end
 
     for source in (
