@@ -277,8 +277,15 @@ end
 
 Clone a noise process with independent stepping state. Supplying any of `t0`,
 `W0`, or `Z0` starts a fresh trajectory. Omitted initial values come from the
-source's first saved point. A conditioned process can restart at its original
-initial values. Construct a new bridge to change those values. A compound
+source's first saved point. The type of `t0` determines the time and step-size
+storage type. It must be able to represent the step size you intend to use.
+Distributions and callbacks are deep-copied and must support `deepcopy`.
+
+A conditioned process can restart at its original initial values. Construct a
+new bridge to change those values. Ornstein–Uhlenbeck and geometric Brownian
+remakes preserve an existing auxiliary initial value with its original primary
+value. New or changed auxiliary initial values must match `W0` because their
+auxiliary increments use the primary state. A compound
 Poisson remake can resize the rate buffer of an in-place process that recomputes
 its rates. The rate callback must support the new buffer. Other compound Poisson
 remakes keep the rate buffer's axes, and any auxiliary prototype must match the
@@ -307,6 +314,10 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         end
 
         W0, Z0 = initial[2], initial[3]
+        if np.dist isa Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!, GeometricBrownianMotion, GeometricBrownianMotion!} &&
+                Z0 !== nothing && !isequal(W0, Z0) && !isequal((W0, Z0), (original[2], original[3]))
+            throw(ArgumentError("an Ornstein–Uhlenbeck or geometric Brownian remake cannot introduce initial values with Z0 different from W0 because auxiliary increments use the primary state"))
+        end
         if isinplace(np)
             for (name, prototype) in ((:W0, W0), (:Z0, Z0))
                 if prototype isa Union{Number, SArray, AbstractRange}
@@ -319,8 +330,9 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         # Preserve aliases between the distribution, bridge, and cache.
         dist, bridge, covariance, rswm, cache =
             deepcopy((np.dist, np.bridge, np.covariance, np.rswm, np.cache))
-        if dist isa CompoundPoissonProcess! && dist.computerates
-            rebuilt = CompoundPoissonProcess!{typeof(dist.rate), typeof(W0)}(dist.rate, copy(W0), true)
+        if dist isa CompoundPoissonProcess! && dist.computerates && axes(dist.currate) != axes(W0)
+            rates = copyto!(similar(W0, eltype(dist.currate), axes(W0)), W0)
+            rebuilt = CompoundPoissonProcess!{typeof(dist.rate), typeof(rates)}(dist.rate, rates, true)
             cache = cache === dist ? rebuilt : cache
             dist = rebuilt
         end
