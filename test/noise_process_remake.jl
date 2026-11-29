@@ -353,3 +353,168 @@ end
     @test size(rebuilt.dW) == (3,)
     @test size(rebuilt.dZ) == (4,)
 end
+
+using Random
+struct RemakeCopyOnlyRNG <: AbstractRNG
+    rng::Xoshiro
+end
+Base.copy(rng::RemakeCopyOnlyRNG) = RemakeCopyOnlyRNG(copy(rng.rng))
+Base.deepcopy_internal(::RemakeCopyOnlyRNG, ::IdDict) = error("RNG must be copied")
+Random.randn(rng::RemakeCopyOnlyRNG, ::Type{Float64}) = randn(rng.rng)
+Random.randn(rng::RemakeCopyOnlyRNG, ::Type{T}, dims::Dims) where {T} = randn(rng.rng, T, dims)
+Random.randn!(rng::RemakeCopyOnlyRNG, output::AbstractArray) = randn!(rng.rng, output)
+Random.rng_native_52(::RemakeCopyOnlyRNG) = UInt64
+Base.rand(rng::RemakeCopyOnlyRNG) = rand(rng.rng)
+Base.rand(rng::RemakeCopyOnlyRNG, ::Type{T}) where {T} = rand(rng.rng, T)
+
+@testset "Copy-only RNG remake" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    source = WienerProcess(0.0, 1.0; rng = RemakeCopyOnlyRNG(Xoshiro(42)))
+    dt = 0.25
+    calculate_step!(source, dt, nothing, nothing)
+    accept_step!(source, dt, nothing, nothing, false)
+    stream = copy(source.rng)
+    history = copy(source.W)
+
+    for initial in ((;), (; W0 = 5.0)), rng in (source.rng, Xoshiro(43), RemakeCopyOnlyRNG(Xoshiro(44)))
+        @testset "initial=$(!isempty(initial)), rng=$(typeof(rng))" begin
+            rebuilt = remake(source; initial..., rng)
+            if rng === source.rng
+                @test rebuilt.rng !== rng
+            else
+                @test rebuilt.rng === rng
+            end
+            expected = rebuilt.curW + sqrt(dt) * randn(copy(rng), Float64)
+            calculate_step!(rebuilt, dt, nothing, nothing)
+            accept_step!(rebuilt, dt, nothing, nothing, false)
+            @test rebuilt.curW == expected
+            @test source.W == history
+            @test randn(copy(source.rng), Float64) == randn(copy(stream), Float64)
+        end
+    end
+    continued = remake(source)
+    @test continued.rng !== source.rng
+    @test randn(continued.rng, Float64) == randn(copy(stream), Float64)
+end
+
+@testset "Compound Poisson remake buffers" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    function component_rates!(out, u, p, t)
+        for i in eachindex(out)
+            out[i] = 250_000.0 * (i - 1)
+        end
+        return nothing
+    end
+
+    for old_length in (1, 2)
+        @testset "Resize from $old_length components" begin
+            source = CompoundPoissonProcess!(component_rates!, 0.0, zeros(old_length); rng = Xoshiro(42))
+            rebuilt = remake(source; W0 = zeros(3))
+            reference = CompoundPoissonProcess!(component_rates!, 0.0, zeros(3); rng = Xoshiro(42))
+            @test rebuilt.dist === rebuilt.cache
+            @test size(rebuilt.cache.currate) == (3,)
+            calculate_step!(rebuilt, 1.0, nothing, nothing)
+            calculate_step!(reference, 1.0, nothing, nothing)
+            @test rebuilt.dW == reference.dW
+            @test rebuilt.dW[1] == 0 < rebuilt.dW[2] < rebuilt.dW[3]
+            @test source.cache.currate == zeros(old_length)
+            @test_throws DimensionMismatch remake(source; W0 = zeros(3), Z0 = zeros(2))
+            with_aux = remake(source; W0 = zeros(3), Z0 = zeros(3))
+            calculate_step!(with_aux, 1.0, nothing, nothing)
+            @test with_aux.dW == reference.dW
+            @test with_aux.dZ[1] == 0 < with_aux.dZ[2] < with_aux.dZ[3]
+        end
+    end
+
+    fixed = CompoundPoissonProcess!(nothing, 0.0, [0.0, 250_000.0]; computerates = false, rng = Xoshiro(42))
+    @test_throws DimensionMismatch remake(fixed; W0 = zeros(3))
+    rebuilt = remake(fixed; W0 = ones(2))
+    calculate_step!(rebuilt, 1.0, nothing, nothing)
+    @test rebuilt.cache.currate == [0.0, 250_000.0]
+    @test rebuilt.dW[1] == 0 < rebuilt.dW[2]
+    for source in (
+            CompoundPoissonProcess((u, p, t) -> [0.0, 250_000.0], 0.0, zeros(2)),
+            CompoundPoissonProcess(nothing, 0.0, [0.0, 250_000.0]; computerates = false),
+        )
+        @test_throws DimensionMismatch remake(source; W0 = zeros(3))
+        @test_throws DimensionMismatch remake(source; Z0 = zeros(1))
+    end
+end
+
+@testset "Seeded correlated increments" begin
+    using DiffEqNoiseProcess, Test
+    using LinearAlgebra: Diagonal
+    using SciMLBase: remake
+
+    for constructor in (CorrelatedWienerProcess, CorrelatedWienerProcess!)
+        w = constructor(Diagonal([9.0, 4.0]), 0.0, zeros(2))
+        r = remake(w; W0 = [1.0, 3.0], Z0 = [2.0, 4.0], rng = Xoshiro(42))
+        reference = Xoshiro(42)
+        calculate_step!(r, 0.25, nothing, nothing)
+        @test r.dW ≈ [1.5, 1.0] .* randn(reference, 2)
+        @test r.dZ ≈ [1.5, 1.0] .* randn(reference, 2)
+    end
+end
+
+@testset "Bridge restart reuses active storage" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: reinit!
+
+    Wend = ones(64)
+    Zend = fill(2.0, 64)
+    bridge = BrownianBridge!(0.0, 1.0, zeros(64), Wend, zeros(64), Zend; rng = Xoshiro(42))
+    active = only(bridge.S₁.data)
+    checkpoint = only(bridge.reinitS₁.data)
+    @test active[2] !== Wend && active[3] !== Zend
+    for _ in 1:3
+        reinit!(bridge, 0.5; setup_next = true)
+        @test only(bridge.S₁.data)[2] === active[2]
+        @test only(bridge.S₁.data)[3] === active[3]
+        accept_step!(bridge, 0.5, nothing, nothing)
+        accept_step!(bridge, 0.5, nothing, nothing, false)
+        @test bridge.curW ≈ ones(64)
+        @test bridge.curZ ≈ fill(2.0, 64)
+        @test checkpoint[2] == ones(64)
+        @test checkpoint[3] == fill(2.0, 64)
+    end
+end
+
+@testset "Distribution prototype checks" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    wiener = WienerProcess!(0.0, ones(2))
+    @test_throws ArgumentError remake(wiener; W0 = 1.0)
+    @test_throws ArgumentError remake(wiener; Z0 = 1.0)
+
+    gbm = GeometricBrownianMotionProcess(0.2, 0.3, 0.0, 1.0)
+    @test_throws ArgumentError remake(gbm; W0 = ones(2))
+    @test_throws ArgumentError remake(gbm; Z0 = ones(2))
+
+    for source in (
+            GeometricBrownianMotionProcess!(0.2, 0.3, 0.0, ones(2), ones(2)),
+            OrnsteinUhlenbeckProcess(0.4, 1.0, 0.3, 0.0, ones(2), ones(2)),
+            OrnsteinUhlenbeckProcess!(0.4, 1.0, 0.3, 0.0, ones(2), ones(2)),
+        )
+        @test_throws DimensionMismatch remake(source; W0 = ones(3))
+        @test_throws DimensionMismatch remake(source; Z0 = ones(3))
+        rebuilt = remake(source; W0 = ones(3), Z0 = ones(3))
+        calculate_step!(rebuilt, 0.25, nothing, nothing)
+        @test size(rebuilt.dW) == size(rebuilt.dZ) == (3,)
+    end
+
+    for source in (
+            GeometricBrownianMotionProcess!([0.1, 0.2], 0.3, 0.0, ones(2)),
+            OrnsteinUhlenbeckProcess(0.4, ones(2), 0.3, 0.0, ones(2)),
+            OrnsteinUhlenbeckProcess!(0.4, ones(2), 0.3, 0.0, ones(2)),
+        )
+        @test_throws DimensionMismatch remake(source; W0 = ones(3), Z0 = ones(3))
+        rebuilt = remake(source; W0 = fill(2.0, 2), Z0 = ones(2))
+        calculate_step!(rebuilt, 0.25, nothing, nothing)
+        @test size(rebuilt.dW) == size(rebuilt.dZ) == (2,)
+    end
+end
