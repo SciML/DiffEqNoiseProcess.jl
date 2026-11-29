@@ -485,7 +485,7 @@ end
 
 @testset "Distribution prototype checks" begin
     using DiffEqNoiseProcess, Test
-    using SciMLBase: isinplace, remake
+    using SciMLBase: remake
 
     wiener = WienerProcess!(0.0, ones(2))
     @test_throws ArgumentError remake(wiener; W0 = 1.0)
@@ -500,20 +500,19 @@ end
             OrnsteinUhlenbeckProcess(0.4, 1.0, 0.3, 0.0, ones(2), ones(2)),
             OrnsteinUhlenbeckProcess!(0.4, 1.0, 0.3, 0.0, ones(2), ones(2)),
         )
-        @test_throws DimensionMismatch remake(source; W0 = ones(3))
-        @test_throws DimensionMismatch remake(source; Z0 = ones(3))
+        @test_throws ArgumentError remake(source; W0 = ones(3))
+        @test_throws ArgumentError remake(source; Z0 = ones(3))
         rebuilt = remake(source; W0 = ones(3), Z0 = ones(3))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
         @test size(rebuilt.dW) == size(rebuilt.dZ) == (3,)
-        if isinplace(source)
-            @test_throws DimensionMismatch remake(source; W0 = ones(1), Z0 = ones(3))
-        else
-            broadcastable = remake(source; W0 = ones(1), Z0 = ones(3))
-            calculate_step!(broadcastable, 0.25, nothing, nothing)
-            @test size(broadcastable.dW) == (1,)
-            @test size(broadcastable.dZ) == (3,)
-        end
+        @test_throws ArgumentError remake(source; W0 = ones(1), Z0 = ones(3))
     end
+
+    legacy = OrnsteinUhlenbeckProcess(0.4, 1.0, 0.3, 0.0, ones(1), ones(3))
+    broadcastable = remake(legacy; t0 = 2.0)
+    calculate_step!(broadcastable, 0.25, nothing, nothing)
+    @test size(broadcastable.dW) == (1,)
+    @test size(broadcastable.dZ) == (3,)
 
     for source in (
             GeometricBrownianMotionProcess!([0.1, 0.2], 0.3, 0.0, ones(2)),
@@ -521,8 +520,121 @@ end
             OrnsteinUhlenbeckProcess!(0.4, ones(2), 0.3, 0.0, ones(2)),
         )
         @test_throws DimensionMismatch remake(source; W0 = ones(3), Z0 = ones(3))
-        rebuilt = remake(source; W0 = fill(2.0, 2), Z0 = ones(2))
+        rebuilt = remake(source; W0 = fill(2.0, 2), Z0 = fill(2.0, 2))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
         @test size(rebuilt.dW) == size(rebuilt.dZ) == (2,)
     end
+end
+
+@testset "OU and GBM auxiliary remake values" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    for (constructor, parameters, inplace, dt, growth) in (
+            (OrnsteinUhlenbeckProcess, (1.0, 0.0, 0.0), false, 0.25, exp(-0.25)),
+            (OrnsteinUhlenbeckProcess!, (1.0, 0.0, 0.0), true, 0.25, exp(-0.25)),
+            (GeometricBrownianMotionProcess, (0.2, 0.0), false, 1.0, exp(0.2)),
+            (GeometricBrownianMotionProcess!, (0.2, 0.0), true, 1.0, exp(0.2)),
+        )
+        @testset "$constructor" begin
+            W0 = inplace ? [1.0] : 1.0
+            different = 2 .* W0
+            primary_only = constructor(parameters..., 0.0, W0; rng = Xoshiro(42))
+            equal = constructor(parameters..., 0.0, W0, copy(W0); rng = Xoshiro(42))
+            for (source, overrides) in (
+                    (primary_only, (; Z0 = different)),
+                    (equal, (; Z0 = different)),
+                    (equal, (; W0 = different)),
+                    (equal, (; W0 = different, Z0 = copy(W0))),
+                )
+                @test_throws "auxiliary increments use the primary state" remake(source; overrides...)
+            end
+            for r in (
+                    remake(primary_only; Z0 = copy(W0)),
+                    remake(equal; W0 = different, Z0 = copy(different)),
+                    remake(equal; Z0 = copy(W0)),
+                )
+                expected = growth .* r.curW
+                calculate_step!(r, dt, nothing, nothing)
+                accept_step!(r, dt, nothing, nothing, false)
+                @test r.curW ≈ expected
+                @test r.curZ ≈ expected
+            end
+
+            legacy = constructor(parameters..., 0.0, W0, different; rng = Xoshiro(42))
+            for r in (
+                    remake(legacy), remake(legacy; t0 = 2.0),
+                    remake(legacy; W0 = copy(W0)), remake(legacy; Z0 = copy(different)),
+                    remake(legacy; rng = Xoshiro(43)),
+                )
+                @test r.curW == W0
+                @test r.curZ == different
+            end
+            @test remake(legacy; W0 = different, Z0 = nothing).curZ === nothing
+        end
+    end
+end
+
+@testset "Fractional Poisson rates with integer counts" begin
+    using DiffEqNoiseProcess, Test
+    using PoissonRandom: pois_rand
+    using SciMLBase: remake
+
+    function fractional_rates!(out, u, p, t)
+        for i in eachindex(out)
+            out[i] = u * i + 0.5
+        end
+        return nothing
+    end
+    source = CompoundPoissonProcess!(fractional_rates!, 0.0, zeros(2); rng = Xoshiro(42))
+    calculate_step!(source, 1.0, 1.0, nothing)
+    for n in (2, 3)
+        @testset "$n integer components" begin
+            rebuilt = remake(source; W0 = zeros(Int, n), rng = Xoshiro(43))
+            @test rebuilt.dist === rebuilt.cache
+            @test eltype(rebuilt.cache.currate) === Float64
+            @test axes(rebuilt.cache.currate) == axes(rebuilt.curW)
+            if n == 2
+                @test rebuilt.cache.currate == [1.5, 2.5]
+                @test rebuilt.cache.currate !== source.cache.currate
+            end
+
+            reference = Xoshiro(43)
+            dt = 0.75
+            rates = [2 * i + 0.5 for i in 1:n]
+            expected = [pois_rand(reference, dt * rate) for rate in rates]
+            calculate_step!(rebuilt, dt, 2.0, nothing)
+            accept_step!(rebuilt, dt, 2.0, nothing, false)
+            @test rebuilt.curW isa Vector{Int}
+            @test rebuilt.curW == expected
+            @test rebuilt.cache.currate == rates
+            @test source.cache.currate == [1.5, 2.5]
+        end
+    end
+end
+
+@testset "Remake time storage and callback copying" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    source = WienerProcess(0.0, 0.0; rng = Xoshiro(42))
+    fractional = remake(source; t0 = 1.0f0)
+    calculate_step!(fractional, 0.25f0, nothing, nothing)
+    accept_step!(fractional, 0.25f0, nothing, nothing, false)
+    @test fractional.curt === 1.25f0
+    @test fractional.dt === 0.25f0
+
+    integer = remake(source; t0 = 1)
+    @test integer.curt === 1
+    @test integer.dt isa Int
+    @test_throws InexactError calculate_step!(integer, 0.25, nothing, nothing)
+
+    random_module = Random
+    dist = (dW, W, dt, u, p, t, rng) -> sqrt(dt) * random_module.randn(rng)
+    custom = NoiseProcess{false}(0.0, 0.0, nothing, dist, nothing; rng = Xoshiro(42))
+    cloned = copy(custom)
+    calculate_step!(cloned, 0.25, nothing, nothing)
+    @test cloned.dW == 0.5 * randn(Xoshiro(42))
+    @test_throws "deepcopy of Modules not supported" remake(custom)
+    @test_throws "deepcopy of Modules not supported" remake(custom; t0 = 2.0)
 end
