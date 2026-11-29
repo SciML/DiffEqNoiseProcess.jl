@@ -110,6 +110,21 @@ end
         @test stack_state(source) == stacks
     end
 
+    @testset "Reuse a rejected increment" begin
+        continued = remake(source)
+        saved_dt, saved_W, saved_Z = only(source.S₁.data)
+        continued.dt = saved_dt
+        setup_next_step!(continued, nothing, nothing)
+        @test (continued.dt, continued.dW, continued.dZ) == (saved_dt, saved_W, saved_Z)
+        @test isempty(continued.S₁)
+        accept_step!(continued, dt, nothing, nothing, false)
+        @test (continued.curt, continued.curW, continued.curZ) ==
+            (source.curt + saved_dt, source.curW + saved_W, source.curZ + saved_Z)
+        @test stack_state(source) == stacks
+        @test (source.t, source.W, source.Z) == history
+        @test randn(copy(source.rng)) == next_draw
+    end
+
     @testset "Replacement RNG" begin
         replacement = Xoshiro(43)
         continued = remake(source; rng = replacement)
@@ -146,5 +161,94 @@ end
             @test rebuilt.cache.currate == 20.0
             @test poisson.cache.currate == 1.0
         end
+    end
+end
+
+@testset "NoiseProcess array allocation" begin
+    using DiffEqNoiseProcess, Random, Test
+    using SciMLBase: remake
+
+    for (constructor, W0) in (
+            (WienerProcess!, zeros(Float32, 2)),
+            (WienerProcess, zeros(2, 3)),
+            (WienerProcess, 0.0f0),
+        )
+        T = eltype(W0)
+        noise = constructor(zero(T), W0; rng = Xoshiro(42))
+        dt = T(0.25)
+        calculate_step!(noise, dt, nothing, nothing)
+        accept_step!(noise, dt, nothing, nothing, false)
+        shape = (size(W0)..., 2)
+
+        values = similar(noise)
+        @test values isa Array
+        @test size(values) == shape
+        @test eltype(values) === T
+
+        slots = similar(noise, NoiseProcess)
+        @test slots isa Array
+        @test size(slots) == shape
+        @test eltype(slots) === NoiseProcess
+
+        for clone in (copy(noise), remake(noise))
+            @test typeof(clone) === typeof(noise)
+            @test size(clone) == shape
+        end
+    end
+end
+
+@testset "Bridge conditioning" begin
+    using DiffEqNoiseProcess, Random, Test
+    using SciMLBase: reinit!, remake
+
+    bridge = BrownianBridge(0.0, 1.0, 0.0, 10.0, 2.0, 12.0; rng = Xoshiro(42))
+    rebuilt = remake(bridge; t0 = 0.0)
+    rebuilt.dt = 1.0
+    setup_next_step!(rebuilt, nothing, nothing)
+    accept_step!(rebuilt, 1.0, nothing, nothing, false)
+    @test (rebuilt.curt, rebuilt.curW, rebuilt.curZ) == (1.0, 10.0, 12.0)
+    reinit!(rebuilt, 1.0; setup_next = true)
+    accept_step!(rebuilt, 1.0, nothing, nothing, false)
+    @test (rebuilt.curt, rebuilt.curW, rebuilt.curZ) == (1.0, 10.0, 12.0)
+    @test bridge.t == [0.0]
+    @test length(bridge.S₁) == length(bridge.reinitS₁) == 1
+
+    for overrides in ((; t0 = 0.25), (; W0 = 3.0), (; Z0 = nothing))
+        @test_throws "initial conditions of a conditioned NoiseProcess" remake(bridge; overrides...)
+    end
+
+    initial = [1.0, 2.0]
+    endpoint = [4.0, 5.0]
+    inplace = BrownianBridge!(0.0, 1.0, initial, copy(endpoint); rng = Xoshiro(42))
+    rebuilt = remake(inplace; W0 = copy(initial))
+    rebuilt.dt = 0.5
+    setup_next_step!(rebuilt, nothing, nothing)
+    accept_step!(rebuilt, 0.5, nothing, nothing)
+    accept_step!(rebuilt, 0.5, nothing, nothing, false)
+    @test rebuilt.curW ≈ endpoint
+    @test only(inplace.reinitS₁.data)[2] == endpoint - initial
+    reinit!(rebuilt, 1.0; setup_next = true)
+    accept_step!(rebuilt, 1.0, nothing, nothing, false)
+    @test rebuilt.curW == endpoint
+end
+
+@testset "NoiseProcess remake keywords" begin
+    using DiffEqNoiseProcess, Random, Test
+    using SciMLBase: remake
+
+    source = WienerProcess(0.0, 1.0; rng = Xoshiro(42))
+    @test_throws "unsupported NoiseProcess remake keyword: W" remake(source; W = [2.0])
+    @test_throws "unsupported NoiseProcess remake keyword: W" remake(source; W0 = 2.0, W = [3.0])
+
+    zero_covariance = zeros(2, 2)
+    correlated = CorrelatedWienerProcess(zero_covariance, 0.0, zeros(2); rng = Xoshiro(42))
+    @test_throws "unsupported NoiseProcess remake keyword: covariance" remake(
+        correlated; covariance = [1.0 0.0; 0.0 1.0]
+    )
+
+    for overrides in ((;), (; W0 = 2.0))
+        rebuilt = remake(source; save_everystep = false, reset = false, reseed = false, overrides...)
+        @test !(rebuilt.save_everystep || rebuilt.reset || rebuilt.reseed)
+        @test source.save_everystep && source.reset && source.reseed
     end
 end
