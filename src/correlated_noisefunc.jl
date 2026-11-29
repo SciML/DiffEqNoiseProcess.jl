@@ -1,13 +1,40 @@
+struct CorrelatedWienerDist{iip, F} <: Function
+    factor::F
+end
+
+function (dist::CorrelatedWienerDist{false})(dW, W, dt, u, p, t, rng)
+    if dW isa AbstractArray
+        return dist.factor * sqrt.(abs(dt)) * wiener_randn(rng, dW)
+    else
+        return dist.factor * sqrt.(abs(dt)) * wiener_randn(rng, typeof(dW))
+    end
+end
+
+function (dist::CorrelatedWienerDist{true})(rand_vec, W, dt, u, p, t, rng)
+    # Copies can share the factor across threads, so keep scratch storage local.
+    b = Vector{eltype(rand_vec)}(undef, length(rand_vec))
+    wiener_randn!(rng, b)
+    b .*= sqrt.(abs(dt))
+    return mul!(rand_vec, dist.factor, b)
+end
+
+function check_correlated_remake_prototypes(dist::CorrelatedWienerDist{iip}, W0, Z0) where {iip}
+    rows, columns = size(dist.factor)
+    rows == columns || throw(DimensionMismatch("the retained covariance factor must be square"))
+    for (name, prototype) in ((:W0, W0), (:Z0, Z0))
+        name === :Z0 && prototype === nothing && continue
+        if !(prototype isa AbstractVecOrMat && size(prototype, 1) == rows && (!iip || size(prototype, 2) == 1))
+            shape = iip ? "a vector or single-column matrix with $rows rows" : "a vector or matrix with $rows rows"
+            throw(DimensionMismatch("$name must be $shape for the retained covariance factor"))
+        end
+    end
+    return nothing
+end
+
 function construct_correlated_noisefunc(Γ)
     γ = svd(Γ)
     A = γ.U * Diagonal(sqrt.(γ.S))
-    dist = function (dW, W, dt, u, p, t, rng)
-        if dW isa AbstractArray
-            return A * sqrt.(abs(dt)) * wiener_randn(rng, dW)
-        else
-            return A * sqrt.(abs(dt)) * wiener_randn(rng, typeof(dW))
-        end
-    end
+    dist = CorrelatedWienerDist{false, typeof(A)}(A)
     bridge = function (dW, W, W0, Wh, q, h, u, p, t, rng)
         error("Bridging distribution is unknown. Cannot use adapativity")
     end
@@ -50,15 +77,7 @@ end
 function construct_correlated_noisefunc!(Γ)
     γ = svd(Γ)
     A = γ.U * Diagonal(sqrt.(γ.S))
-    # The scratch vector must live inside the call: the closure is shared across
-    # `copy`s of the process, so a captured buffer is raced on by ensemble
-    # trajectories running on different threads.
-    dist = function (rand_vec, W, dt, u, p, t, rng)
-        b = Vector{eltype(rand_vec)}(undef, length(rand_vec))
-        wiener_randn!(rng, b)
-        b .*= sqrt.(abs(dt))
-        return mul!(rand_vec, A, b)
-    end
+    dist = CorrelatedWienerDist{true, typeof(A)}(A)
     bridge = function (rand_vec, W, W0, Wh, q, h, u, p, t, rng)
         error("Bridging distribution is unknown. Cannot use adapativity")
     end

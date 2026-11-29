@@ -270,6 +270,10 @@ Clone a noise process with independent stepping state. Supplying any of `t0`,
 `W0`, or `Z0` starts a fresh trajectory. Omitted initial values come from the
 source's first saved point. A conditioned process can restart at its original
 initial values. Construct a new bridge to change those values.
+
+Omitting `rng` or supplying the source's RNG copies its state. A distinct
+supplied RNG is retained by reference, so remakes given the same instance share
+its stream. A supplied `TaskLocalRNG` is copied.
 """
 function remake(np::NoiseProcess; rng = np.rng, kwargs...)
     initial_keys = (:t0, :W0, :Z0)
@@ -286,6 +290,10 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         conditioned = !isempty(np.reinitS₁)
         if conditioned && (typeof(initial) !== typeof(original) || !isequal(initial, original))
             throw(ArgumentError("cannot change the initial conditions of a conditioned NoiseProcess; construct a new bridge instead"))
+        end
+
+        if np.dist isa CorrelatedWienerDist
+            check_correlated_remake_prototypes(np.dist, initial[2], initial[3])
         end
 
         # Preserve aliases between the distribution, bridge, and cache.
