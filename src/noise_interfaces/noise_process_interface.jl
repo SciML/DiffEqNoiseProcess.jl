@@ -1,3 +1,19 @@
+"""
+    save_noise!(W::AbstractNoiseProcess)
+
+Save the current time and noise value to the process history when the concrete
+process stores a history. Solver integrations call this after an accepted step.
+
+# Interface rules
+- Implementations must be idempotent when the current time is already the last
+  saved time.
+- Primary and optional auxiliary values must remain aligned with the saved times.
+- Function- and transport-based processes may implement this as a no-op because
+  they evaluate values lazily.
+
+# Returns
+`nothing`.
+"""
 @inline function save_noise!(W::NoiseProcess)
     if W.t != W.curt
         push!(W.W, copy(W.curW))
@@ -9,6 +25,24 @@
     return nothing
 end
 
+"""
+    accept_step!(W::AbstractNoiseProcess, dt, u, p, setup_next = true)
+
+Commit the pending increment prepared by `calculate_step!` or
+`setup_next_step!`. A concrete implementation must advance the current time by
+the pending step, update primary and auxiliary values exactly once, and store
+the proposed next step `dt`.
+
+# Arguments
+- `W`: Noise process being advanced.
+- `dt`: Proposed width of the next step; it may differ from the pending width.
+- `u`: Current differential-equation state, or `nothing` when unused.
+- `p`: Current parameters, or `nothing` when unused.
+- `setup_next`: If `true`, prepare the next pending increment before returning.
+
+# Returns
+`nothing`.
+"""
 @inline function accept_step!(W::NoiseProcess, dt, u, p, setup_next = true)
     W.curt += W.dt
     W.iter += 1
@@ -41,13 +75,53 @@ end
     return nothing
 end
 
+"""
+    setup_next_step!(W::AbstractNoiseProcess, u, p)
+
+Prepare the pending increment for the process's current `W.dt`.
+
+# Interface rules
+The method is called before the first step and after an accepted step. It must
+leave a valid pending increment for `calculate_step!`/`accept_step!`, and it must
+preserve the distributional contract of the concrete process when adaptive
+steps are reused. `NoiseProcess` uses RSwM stacks; function, transport, grid,
+and VBT implementations may prepare a value directly.
+
+# Arguments
+- `W`: Noise process to prepare.
+- `u`: Current differential-equation state, or `nothing` when unused.
+- `p`: Current parameters, or `nothing` when unused.
+
+# Returns
+`nothing`.
+"""
 @inline function setup_next_step!(W::NoiseProcess, u, p)
+    # RSwM0: No memory - always recalculate fresh noise
+    # This is appropriate for state-dependent noise like compound Poisson with variable rates
+    if adaptive_alg(W) == :RSwM0
+        calculate_step!(W, W.dt, u, p)
+        return nothing
+    end
     if adaptive_alg(W) == :RSwM3
         ResettableStacks.reset!(W.S₂) #Empty W.S₂
     end
     if adaptive_alg(W) == :RSwM1
         if !isempty(W.S₁)
-            W.dt, W.dW, W.dZ = pop!(W.S₁)
+            L₁, L₂, L₃ = pop!(W.S₁)
+            W.dt = L₁
+            # copy rather than rebind: the popped tuple still points into the
+            # stack's storage, which later pushes reuse
+            if isinplace(W)
+                copyto!(W.dW, L₂)
+                if W.Z !== nothing
+                    copyto!(W.dZ, L₃)
+                end
+            else
+                W.dW = L₂
+                if W.Z !== nothing
+                    W.dZ = L₃
+                end
+            end
         else # Stack is empty
             calculate_step!(W, W.dt, u, p)
         end
@@ -83,7 +157,7 @@ end
                 end
                 if adaptive_alg(W) == :RSwM3
                     if L₁ > W.rswm.discard_length
-                        push!(W.S₂, (L₁, L₂, L₃))
+                        ResettableStacks.copyat_or_push!(W.S₂, (L₁, L₂, L₃))
                     end
                 end
             else #Popped too far
@@ -97,8 +171,10 @@ end
                 else
                     W.dWtilde = W.bridge(W.dW, W, W.curW, L₂, qtmp, L₁, u, p, W.curt, W.rng)
                     if W.Z !== nothing
-                        W.dZtilde = W.bridge(W.dZ, W, W.curZ, L₃, qtmp, L₁, u, p, W.curt,
-                            W.rng)
+                        W.dZtilde = W.bridge(
+                            W.dZ, W, W.curZ, L₃, qtmp, L₁, u, p, W.curt,
+                            W.rng
+                        )
                     end
                 end
                 if isinplace(W)
@@ -125,20 +201,32 @@ end
                         end
                     end
                     if W.Z == nothing
-                        push!(W.S₁, ((1 - qtmp) * L₁, L₂, nothing))
+                        ResettableStacks.copyat_or_push!(
+                            W.S₁, ((1 - qtmp) * L₁, L₂, nothing)
+                        )
                     else
-                        push!(W.S₁, ((1 - qtmp) * L₁, L₂, L₃))
+                        ResettableStacks.copyat_or_push!(
+                            W.S₁, ((1 - qtmp) * L₁, L₂, L₃)
+                        )
                     end
-                    if adaptive_alg(W) == :RSwM3 && qtmp * L₁ > W.rswm.discard_length
-                        if W.Z == nothing
-                            ResettableStacks.copyat_or_push!(W.S₂,
-                                (qtmp * L₁, W.dWtilde,
-                                    nothing))
-                        else
-                            ResettableStacks.copyat_or_push!(W.S₂,
-                                (qtmp * L₁, W.dWtilde,
-                                    W.dZtilde))
-                        end
+                    if length(W.S₁) > W.maxstacksize
+                        W.maxstacksize = length(W.S₁)
+                    end
+                end
+                # S₂ must decompose the whole step regardless of whether the
+                # right-hand remainder was large enough to keep on S₁.
+                if adaptive_alg(W) == :RSwM3 && qtmp * L₁ > W.rswm.discard_length
+                    if W.Z == nothing
+                        ResettableStacks.copyat_or_push!(
+                            W.S₂, (qtmp * L₁, W.dWtilde, nothing)
+                        )
+                    else
+                        ResettableStacks.copyat_or_push!(
+                            W.S₂, (qtmp * L₁, W.dWtilde, W.dZtilde)
+                        )
+                    end
+                    if length(W.S₂) > W.maxstacksize2
+                        W.maxstacksize2 = length(W.S₂)
                     end
                 end
                 break
@@ -181,6 +269,27 @@ end
     return nothing
 end
 
+"""
+    calculate_step!(W::AbstractNoiseProcess, dt, u, p)
+
+Calculate and store the pending noise increment for a proposed step.
+
+# Interface rules
+The pending increment must represent the process change over `dt` from the
+current state. Implementations must update pending-step state without committing
+the step; `accept_step!` performs the commit. In-place processes write into
+existing increment buffers, while out-of-place processes may allocate values.
+
+# Arguments
+- `W`: Noise process whose increment is prepared.
+- `dt`: Proposed step width.
+- `u`: Current differential-equation state, or `nothing` when unused.
+- `p`: Current parameters, or `nothing` when unused.
+
+# Returns
+The concrete process may return `nothing` or the selected step width. Callers
+should use the process state rather than depend on this return value.
+"""
 @inline function calculate_step!(W::NoiseProcess, dt, u, p)
     if isinplace(W)
         W.dist(W.dW, W, dt, u, p, W.curt, W.rng)
@@ -197,27 +306,80 @@ end
     return nothing
 end
 
+"""
+    reject_step!(W::AbstractNoiseProcess, dtnew, u, p)
+
+Replace the pending step after an adaptive solver rejects the current proposal.
+
+# Interface rules
+The replacement increment must have the same conditional distribution as the
+original process over `dtnew`; implementations with rejection memory may retain
+the unused portion for later steps. `dtnew` has the sign of the current step and
+is normally smaller in magnitude. A process that cannot preserve this contract
+must throw an informative error instead of silently reusing an invalid increment.
+
+# Arguments
+- `W`: Noise process with a pending step.
+- `dtnew`: Replacement step width.
+- `u`: Current differential-equation state, or `nothing` when unused.
+- `p`: Current parameters, or `nothing` when unused.
+
+# Returns
+`nothing`.
+"""
 @inline function reject_step!(W::NoiseProcess, dtnew, u, p)
     q = dtnew / W.dt
-    if adaptive_alg(W) == :RSwM1 || adaptive_alg(W) == :RSwM2 ||
-       (adaptive_alg(W) == :RSwM3 && isempty(W.S₂))
+    # RSwM0: Use bridging but DON'T store future values
+    # This is appropriate for state-dependent noise (e.g., compound Poisson with variable rates)
+    # where stored future values would have been generated with incorrect parameters
+    if adaptive_alg(W) == :RSwM0
         if isinplace(W)
-            W.bridge(W.dWtilde, W, 0, W.dW, q, dtnew, u, p, W.curt, W.rng)
+            W.bridge(W.dWtilde, W, 0, W.dW, q, W.dt, u, p, W.curt, W.rng)
             if W.Z !== nothing
-                W.bridge(W.dZtilde, W, 0, W.dZ, q, dtnew, u, p, W.curt, W.rng)
+                W.bridge(W.dZtilde, W, 0, W.dZ, q, W.dt, u, p, W.curt, W.rng)
+            end
+            copyto!(W.dW, W.dWtilde)
+            if W.Z !== nothing
+                copyto!(W.dZ, W.dZtilde)
             end
         else
-            W.dWtilde = W.bridge(W.dW, W, 0, W.dW, q, dtnew, u, p, W.curt, W.rng)
+            W.dWtilde = W.bridge(W.dW, W, 0, W.dW, q, W.dt, u, p, W.curt, W.rng)
             if W.Z !== nothing
-                W.dZtilde = W.bridge(W.dZ, W, 0, W.dZ, q, dtnew, u, p, W.curt, W.rng)
+                W.dZtilde = W.bridge(W.dZ, W, 0, W.dZ, q, W.dt, u, p, W.curt, W.rng)
+            end
+            W.dW = W.dWtilde
+            if W.Z !== nothing
+                W.dZ = W.dZtilde
+            end
+        end
+        # Discard the future portion - do NOT store in S₁ or S₂
+        W.dt = dtnew
+        return nothing
+    elseif adaptive_alg(W) == :RSwM1 || adaptive_alg(W) == :RSwM2 ||
+            (adaptive_alg(W) == :RSwM3 && isempty(W.S₂))
+        # The bridge spans the whole step being shrunk, so its total length is
+        # W.dt; q = dtnew/W.dt already carries where inside it the cut lands.
+        if isinplace(W)
+            W.bridge(W.dWtilde, W, 0, W.dW, q, W.dt, u, p, W.curt, W.rng)
+            if W.Z !== nothing
+                W.bridge(W.dZtilde, W, 0, W.dZ, q, W.dt, u, p, W.curt, W.rng)
+            end
+        else
+            W.dWtilde = W.bridge(W.dW, W, 0, W.dW, q, W.dt, u, p, W.curt, W.rng)
+            if W.Z !== nothing
+                W.dZtilde = W.bridge(W.dZ, W, 0, W.dZ, q, W.dt, u, p, W.curt, W.rng)
             end
         end
         cutLength = W.dt - dtnew
         if cutLength > W.rswm.discard_length
             if W.Z == nothing
-                push!(W.S₁, (cutLength, W.dW - W.dWtilde, nothing))
+                ResettableStacks.copyat_or_push!(
+                    W.S₁, (cutLength, W.dW - W.dWtilde, nothing)
+                )
             else
-                push!(W.S₁, (cutLength, W.dW - W.dWtilde, W.dZ - W.dZtilde))
+                ResettableStacks.copyat_or_push!(
+                    W.S₁, (cutLength, W.dW - W.dWtilde, W.dZ - W.dZtilde)
+                )
             end
         end
         if length(W.S₁) > W.maxstacksize
@@ -227,13 +389,15 @@ end
             cutLength = dtnew
             if cutLength > W.rswm.discard_length
                 if W.Z == nothing
-                    push!(W.S₂, (cutLength, W.dWtilde, nothing))
+                    ResettableStacks.copyat_or_push!(W.S₂, (cutLength, W.dWtilde, nothing))
                 else
-                    push!(W.S₂, (cutLength, W.dWtilde, W.dZtilde))
+                    ResettableStacks.copyat_or_push!(
+                        W.S₂, (cutLength, W.dWtilde, W.dZtilde)
+                    )
                 end
             end
             if length(W.S₂) > W.maxstacksize2
-                W.maxstacksize = length(W.S₂)
+                W.maxstacksize2 = length(W.S₂)
             end
         end
         if isinplace(W)
@@ -252,7 +416,7 @@ end
             dttmp = zero(W.dt)
             W.dWtmp = zero(W.dW)
             if W.Z !== nothing
-                W.dZtmp = zero(W.dZtmp)
+                W.dZtmp = zero(W.dZ)
             end
         else
             dttmp = zero(W.dt)
@@ -264,6 +428,7 @@ end
         if length(W.S₂) > W.maxstacksize2
             W.maxstacksize2 = length(W.S₂)
         end
+        bridged = false
         while !isempty(W.S₂)
             L₁, L₂, L₃ = pop!(W.S₂)
             dttmp += L₁
@@ -279,7 +444,10 @@ end
                 end
             end
             if dttmp < (1 - q) * W.dt #while the backwards movement is less than chop off
-                push!(W.S₁, (L₁, L₂, L₃))
+                ResettableStacks.copyat_or_push!(W.S₁, (L₁, L₂, L₃))
+                if length(W.S₁) > W.maxstacksize
+                    W.maxstacksize = length(W.S₁)
+                end
             else
                 dtM = (q - 1) * W.dt + dttmp
                 qM = dtM / L₁
@@ -294,12 +462,22 @@ end
                         W.dZtilde = W.bridge(W.dZ, W, 0, L₃, qM, L₁, u, p, W.curt, W.rng)
                     end
                 end
+                # The right part of this chunk must reach S₁ before S₂ reuses the
+                # slot L₂ was popped from.
                 cutLength = L₁ - dtM
                 if cutLength > W.rswm.discard_length
-                    if W.Z == nothing
-                        push!(W.S₁, (cutLength, L₂ - W.dWtilde, nothing))
+                    if isinplace(W)
+                        @.. L₂ -= W.dWtilde
+                        W.Z !== nothing && @.. L₃ -= W.dZtilde
+                        ResettableStacks.copyat_or_push!(W.S₁, (cutLength, L₂, L₃))
+                    elseif W.Z == nothing
+                        ResettableStacks.copyat_or_push!(
+                            W.S₁, (cutLength, L₂ - W.dWtilde, nothing)
+                        )
                     else
-                        push!(W.S₁, (cutLength, L₂ - W.dWtilde, L₃ - W.dZtilde))
+                        ResettableStacks.copyat_or_push!(
+                            W.S₁, (cutLength, L₂ - W.dWtilde, L₃ - W.dZtilde)
+                        )
                     end
                 end
                 if length(W.S₁) > W.maxstacksize
@@ -308,18 +486,83 @@ end
                 cutLength = dtM
                 if cutLength > W.rswm.discard_length
                     if W.Z == nothing
-                        push!(W.S₂, (cutLength, W.dWtilde, nothing))
+                        ResettableStacks.copyat_or_push!(
+                            W.S₂, (cutLength, W.dWtilde, nothing)
+                        )
                     else
-                        push!(W.S₂, (cutLength, W.dWtilde, W.dZtilde))
+                        ResettableStacks.copyat_or_push!(
+                            W.S₂, (cutLength, W.dWtilde, W.dZtilde)
+                        )
                     end
                 end
                 if length(W.S₂) > W.maxstacksize2
-                    W.maxstacksize = length(W.S₂)
+                    W.maxstacksize2 = length(W.S₂)
                 end
+                bridged = true
                 break
             end
         end # end while
-        if isinplace(W)
+        if !bridged
+            # S₂ did not account for the whole step (chunks below discard_length are
+            # dropped), so the head [curt, curt+dtK] is still undecomposed. Bridge it
+            # directly, exactly as the S₂-empty branch does for the full step.
+            dtK = W.dt - dttmp
+            qK = dtnew / dtK
+            if isinplace(W)
+                @.. W.dWtmp = W.dW - W.dWtmp
+                W.bridge(W.dWtilde, W, 0, W.dWtmp, qK, dtK, u, p, W.curt, W.rng)
+                if W.Z !== nothing
+                    @.. W.dZtmp = W.dZ - W.dZtmp
+                    W.bridge(W.dZtilde, W, 0, W.dZtmp, qK, dtK, u, p, W.curt, W.rng)
+                end
+            else
+                W.dWtmp = W.dW - W.dWtmp
+                W.dWtilde = W.bridge(W.dW, W, 0, W.dWtmp, qK, dtK, u, p, W.curt, W.rng)
+                if W.Z !== nothing
+                    W.dZtmp = W.dZ - W.dZtmp
+                    W.dZtilde = W.bridge(W.dZ, W, 0, W.dZtmp, qK, dtK, u, p, W.curt, W.rng)
+                end
+            end
+            cutLength = dtK - dtnew
+            if cutLength > W.rswm.discard_length
+                if W.Z == nothing
+                    ResettableStacks.copyat_or_push!(
+                        W.S₁, (cutLength, W.dWtmp - W.dWtilde, nothing)
+                    )
+                else
+                    ResettableStacks.copyat_or_push!(
+                        W.S₁, (cutLength, W.dWtmp - W.dWtilde, W.dZtmp - W.dZtilde)
+                    )
+                end
+            end
+            if length(W.S₁) > W.maxstacksize
+                W.maxstacksize = length(W.S₁)
+            end
+            if dtnew > W.rswm.discard_length
+                if W.Z == nothing
+                    ResettableStacks.copyat_or_push!(W.S₂, (dtnew, W.dWtilde, nothing))
+                else
+                    ResettableStacks.copyat_or_push!(
+                        W.S₂, (dtnew, W.dWtilde, W.dZtilde)
+                    )
+                end
+            end
+            if length(W.S₂) > W.maxstacksize2
+                W.maxstacksize2 = length(W.S₂)
+            end
+            # the bridged head *is* the new increment
+            if isinplace(W)
+                copyto!(W.dW, W.dWtilde)
+                if W.Z !== nothing
+                    copyto!(W.dZ, W.dZtilde)
+                end
+            else
+                W.dW = W.dWtilde
+                if W.Z !== nothing
+                    W.dZ = W.dZtilde
+                end
+            end
+        elseif isinplace(W)
             @.. W.dW += W.dWtilde - W.dWtmp
             if W.Z !== nothing
                 @.. W.dZ += W.dZtilde - W.dZtmp
@@ -337,7 +580,7 @@ end
 
 @inline function interpolate!(W::NoiseProcess, u, p, t; reverse = false)
     if sign(W.dt) * t > sign(W.dt) * W.t[end] ||
-       (sign(W.dt) * t < sign(W.dt) * W.t[1] && reverse) # Steps past W (forward time || backward time)
+            (sign(W.dt) * t < sign(W.dt) * W.t[1] && reverse) # Steps past W (forward time || backward time)
         if reverse
             dt = t - W.t[1]
         else
@@ -395,7 +638,7 @@ end
                 return copy(W.curW), nothing
             end
         elseif !(t isa Union{Rational, Integer}) &&
-               isapprox(t, W.t[i]; atol = 100eps(typeof(t)), rtol = 100eps(t))
+                isapprox(t, W.t[i]; atol = 100eps(typeof(t)), rtol = 100eps(t))
             if isinplace(W)
                 W.curW .= W.W[i]
             else
@@ -412,6 +655,7 @@ end
                 return copy(W.curW), nothing
             end
         else
+            Z0 = Zh = nothing
             if reverse
                 W0, Wh = W.W[i], W.W[i - 1] - W.W[i]
                 if W.Z !== nothing
@@ -486,7 +730,7 @@ end
 
 @inline function interpolate!(out1, out2, W::NoiseProcess, u, p, t; reverse = false)
     if (sign(W.dt) * t > sign(W.dt) * W.t[end] && !reverse) ||
-       (sign(W.dt) * t < sign(W.dt) * W.t[1] && reverse) # Steps past W (forward time || backward time)
+            (sign(W.dt) * t < sign(W.dt) * W.t[1] && reverse) # Steps past W (forward time || backward time)
         if reverse
             dt = t - W.t[1]
         else
@@ -525,12 +769,13 @@ end
                 out2 .= W.Z[i]
             end
         elseif !(t isa Union{Rational, Integer}) &&
-               isapprox(t, W.t[i]; atol = 100eps(typeof(t)), rtol = 100eps(t))
+                isapprox(t, W.t[i]; atol = 100eps(typeof(t)), rtol = 100eps(t))
             out1 .= W.W[i]
             if W.Z !== nothing
                 out2 .= W.Z[i]
             end
         else
+            Z0 = Zh = nothing
             if reverse
                 W0, Wh = W.W[i], W.W[i - 1]
                 if W.Z !== nothing
@@ -572,9 +817,9 @@ end
 end
 
 function resize_stack!(W::NoiseProcess, i)
-    for j in eachindex(W.S₂.data)
-        resize!(W.S₂.data[j][2], i)
-        W.S₂.data[j][3] !== nothing && resize!(W.S₂.data[j][3], i)
+    for stack in (W.S₁, W.S₂), j in eachindex(stack.data)
+        resize!(stack.data[j][2], i)
+        stack.data[j][3] !== nothing && resize!(stack.data[j][3], i)
     end
     return nothing
 end

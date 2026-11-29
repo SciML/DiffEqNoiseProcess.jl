@@ -1,5 +1,3 @@
-isinplace(W::AbstractNoiseProcess{T, N, S, inplace}) where {T, N, S, inplace} = inplace
-
 """
 ```julia
 NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, S1, S2, RSWM, C, RNGType} <:
@@ -12,7 +10,7 @@ A `NoiseProcess` is a type defined as:
 NoiseProcess(t0, W0, Z0, dist, bridge;
     iip = SciMLBase.isinplace(dist, 3),
     rswm = RSWM(), save_everystep = true,
-    rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    rng = Random.default_rng(),
     reset = true, reseed = true)
 ```
 
@@ -23,33 +21,48 @@ NoiseProcess(t0, W0, Z0, dist, bridge;
   - `dist` the distribution of the steps over time.
   - `bridge` the bridging distribution. Optional, but required for adaptivity and interpolating
     at new values.
+  - `covariance` is the covariance matrix of the noise process. If not provided, the noise
+    is assumed to be uncorrelated in each variable.
   - `save_everystep` whether to save every step of the Brownian timeseries.
   - `rng` the local RNG used for generating the random numbers.
   - `reset` whether to reset the process with each solve.
   - `reseed` whether to reseed the process with each solve.
 
-The signature for the `dist` is
+# Fields
+- `t`: Saved time points, in traversal order.
+- `W`: Saved primary process values corresponding to `t`.
+- `Z`: Saved auxiliary process values, or `nothing` when unused.
+- `curt`, `curW`, `curZ`: Current time and current primary/auxiliary values.
+- `dt`, `dW`, `dZ`: Proposed step width and pending increments.
+- `dist`, `bridge`: Step and bridge callbacks.
+- `covariance`, `rswm`, `save_everystep`, `rng`, `reset`, `reseed`, `continuous`:
+  Process configuration.
+
+The stack and scratch-buffer fields are implementation details. Solvers should
+use the exported step functions instead of reading or mutating those fields.
+
+The signature for the `dist` is:
 
 ```julia
-dist!(rand_vec, W, dt, rng)
+dist!(rand_vec, dW, W, dt, u, p, t, rng)
 ```
 
-for inplace functions, and
+for inplace functions, and:
 
 ```julia
-rand_vec = dist(W, dt, rng)
+rand_vec = dist(dW, W, dt, u, p, t, rng)
 ```
 
-otherwise. The signature for `bridge` is
+otherwise. The signature for `bridge` is:
 
 ```julia
-bridge!(rand_vec, W, W0, Wh, q, h, rng)
+bridge!(rand_vec, dW, W, W0, Wh, q, h, u, p, t, rng)
 ```
 
-and the out of place syntax is
+and the out of place syntax is:
 
 ```julia
-rand_vec = bridge!(W, W0, Wh, q, h, rng)
+rand_vec = bridge(dW, W, W0, Wh, q, h, u, p, t, rng)
 ```
 
 Here, `W` is the noise process, `W0` is the left side of the current interval,
@@ -78,7 +91,7 @@ for ``W(0)=0`` which defines the stepping distribution. Thus, its noise distribu
 function is:
 
 ```julia
-@inline function WHITE_NOISE_DIST(W, dt, rng)
+@inline function WHITE_NOISE_DIST(dW, W, dt, u, p, t, rng)
     if W.dW isa AbstractArray && !(W.dW isa SArray)
         return @fastmath sqrt(abs(dt)) * wiener_randn(rng, W.dW)
     else
@@ -90,7 +103,7 @@ end
 for the out of place versions, and for the inplace versions
 
 ```julia
-function INPLACE_WHITE_NOISE_DIST(rand_vec, W, dt, rng)
+function INPLACE_WHITE_NOISE_DIST(rand_vec, dW, W, dt, u, p, t, rng)
     wiener_randn!(rng, rand_vec)
     sqrtabsdt = @fastmath sqrt(abs(dt))
     @. rand_vec *= sqrtabsdt
@@ -109,7 +122,7 @@ W(qh) ∼ N(qWₕ,(1-q)qh)
 Thus, we have the out-of-place and in-place versions as:
 
 ```julia
-function WHITE_NOISE_BRIDGE(W, W0, Wh, q, h, rng)
+function WHITE_NOISE_BRIDGE(dW, W, W0, Wh, q, h, u, p, t, rng)
     if W.dW isa AbstractArray
         return @fastmath sqrt((1 - q) * q * abs(h)) * wiener_randn(rng, W.dW) + q * Wh
     else
@@ -117,7 +130,7 @@ function WHITE_NOISE_BRIDGE(W, W0, Wh, q, h, rng)
                          q * Wh
     end
 end
-function INPLACE_WHITE_NOISE_BRIDGE(rand_vec, W, W0, Wh, q, h, rng)
+function INPLACE_WHITE_NOISE_BRIDGE(rand_vec, dW, W, W0, Wh, q, h, u, p, t, rng)
     wiener_randn!(rng, rand_vec)
     #rand_vec .= sqrt((1.-q).*q.*abs(h)).*rand_vec.+q.*Wh
     sqrtcoeff = @fastmath sqrt((1 - q) * q * abs(h))
@@ -149,8 +162,10 @@ end
 
 These will generate a Wiener process, which can be stepped with `step!(W,dt)`, and interpolated as `W(t)`.
 """
-mutable struct NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, S1, S2, RSWM, C,
-    RNGType} <: AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+mutable struct NoiseProcess{
+        T, N, Tt, T2, T3, ZType, F, F2, CovType, inplace, S1, S2, RSWM, C,
+        RNGType,
+    } <: AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     dist::F
     bridge::F2
     t::Vector{Tt}
@@ -167,6 +182,7 @@ mutable struct NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, S1, S2, RSW
     dZtilde::T3
     dWtmp::T2
     dZtmp::T3
+    covariance::CovType
     S₁::S1
     S₂::S2
     reinitS₁::S1
@@ -182,18 +198,30 @@ mutable struct NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, S1, S2, RSW
     cache::C
 end
 
-function NoiseProcess{iip}(t0, W0, Z0, dist, bridge;
-        rswm = RSWM(), save_everystep = true,
-        rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+function NoiseProcess{iip}(
+        t0, W0, Z0, dist, bridge;
+        rswm = RSWM(), save_everystep = true, covariance = nothing,
+        rng = Random.default_rng(),
         reset = true, reseed = true, continuous = true,
-        cache = nothing) where {iip}
-    S₁ = ResettableStacks.ResettableStack{iip}(Tuple{typeof(t0), typeof(W0), typeof(Z0)
-    })
-    S₂ = ResettableStacks.ResettableStack{iip}(Tuple{typeof(t0), typeof(W0), typeof(Z0)
-    })
-    reinitS₁ = ResettableStacks.ResettableStack{iip}(Tuple{typeof(t0), typeof(W0),
-        typeof(Z0)
-    })
+        cache = nothing
+    ) where {iip}
+    rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
+    S₁ = ResettableStacks.ResettableStack{iip}(
+        Tuple{
+            typeof(t0), typeof(W0), typeof(Z0),
+        }
+    )
+    S₂ = ResettableStacks.ResettableStack{iip}(
+        Tuple{
+            typeof(t0), typeof(W0), typeof(Z0),
+        }
+    )
+    reinitS₁ = ResettableStacks.ResettableStack{iip}(
+        Tuple{
+            typeof(t0), typeof(W0),
+            typeof(Z0),
+        }
+    )
     if Z0 == nothing
         Z = nothing
         curZ = nothing
@@ -209,12 +237,15 @@ function NoiseProcess{iip}(t0, W0, Z0, dist, bridge;
     end
     W = [copy(W0)]
     N = length((size(W0)..., length(W)))
-    NoiseProcess{eltype(eltype(W0)), N, typeof(t0), typeof(W0), typeof(dZ), typeof(Z),
-        typeof(dist), typeof(bridge),
-        iip, typeof(S₁), typeof(S₂), typeof(rswm), typeof(cache), typeof(rng)}(dist,
+    return NoiseProcess{
+        eltype(eltype(W0)), N, typeof(t0), typeof(W0), typeof(dZ), typeof(Z),
+        typeof(dist), typeof(bridge), typeof(covariance),
+        iip, typeof(S₁), typeof(S₂), typeof(rswm), typeof(cache), typeof(rng),
+    }(
+        dist,
         bridge,
         [
-            t0
+            t0,
         ],
         W,
         W,
@@ -229,6 +260,7 @@ function NoiseProcess{iip}(t0, W0, Z0, dist, bridge;
         dZtilde,
         copy(W0),
         dZtmp,
+        covariance,
         S₁,
         S₂,
         reinitS₁,
@@ -241,7 +273,8 @@ function NoiseProcess{iip}(t0, W0, Z0, dist, bridge;
         reset,
         reseed,
         continuous,
-        cache)
+        cache
+    )
 end
 
 function vec_NoiseProcess(W::NoiseProcess{T, N, Tt}) where {T, N, Tt}
@@ -269,10 +302,12 @@ function vec_NoiseProcess(W::NoiseProcess{T, N, Tt}) where {T, N, Tt}
     S₂ = ResettableStacks.ResettableStack{iip}(Tuple{typeof(W.curt), Wtype, Ztype})
     reinitS₁ = ResettableStacks.ResettableStack{iip}(Tuple{typeof(W.curt), Wtype, Ztype})
 
-    NoiseProcess{T, N, Tt, Wtype, typeof(dZ), typeof(Z),
-        typeof(W.dist), typeof(W.bridge),
-        iip, typeof(S₁), typeof(S₂), typeof(W.rswm), typeof(W.cache), typeof(W.rng)
-    }(W.dist,
+    return NoiseProcess{
+        T, N, Tt, Wtype, typeof(dZ), typeof(Z),
+        typeof(W.dist), typeof(W.bridge), typeof(W.covariance),
+        iip, typeof(S₁), typeof(S₂), typeof(W.rswm), typeof(W.cache), typeof(W.rng),
+    }(
+        W.dist,
         W.bridge,
         W.t, _W,
         _W, Z, W.curt,
@@ -284,6 +319,7 @@ function vec_NoiseProcess(W::NoiseProcess{T, N, Tt}) where {T, N, Tt}
         dZtilde,
         vec(W.dWtmp),
         dZtmp,
+        W.covariance,
         S₁, S₂,
         reinitS₁,
         W.rswm, W.maxstacksize,
@@ -293,7 +329,8 @@ function vec_NoiseProcess(W::NoiseProcess{T, N, Tt}) where {T, N, Tt}
         W.reset,
         W.reseed,
         W.continuous,
-        W.cache)
+        W.cache
+    )
 end
 
 (W::NoiseProcess)(t) = interpolate!(W, nothing, nothing, t)
@@ -303,7 +340,7 @@ adaptive_alg(W::NoiseProcess) = adaptive_alg(W.rswm)
 
 function NoiseProcess(t0, W0, Z0, dist, bridge; kwargs...)
     iip = DiffEqBase.isinplace(dist, 7)
-    NoiseProcess{iip}(t0, W0, Z0, dist, bridge; kwargs...)
+    return NoiseProcess{iip}(t0, W0, Z0, dist, bridge; kwargs...)
 end
 
 """
@@ -321,7 +358,7 @@ Like `NoiseProcess` but without support for adaptivity. This makes it lightweigh
 ```julia
 SimpleNoiseProcess{iip}(t0, W0, Z0, dist, bridge;
     save_everystep = true,
-    rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    rng = Random.default_rng(),
     reset = true, reseed = true) where {iip}
 ```
 
@@ -336,9 +373,21 @@ SimpleNoiseProcess{iip}(t0, W0, Z0, dist, bridge;
   - `rng` the local RNG used for generating the random numbers.
   - `reset` whether to reset the process with each solve.
   - `reseed` whether to reseed the process with each solve.
+
+# Fields
+- `t`, `W`, `Z`: Saved times and primary/auxiliary values.
+- `curt`, `curW`, `curZ`: Current time and current values.
+- `dt`, `dW`, `dZ`: Proposed step and pending increments.
+- `dist`, `bridge`: Distribution and bridge callbacks.
+- `covariance`, `save_everystep`, `rng`, `reset`, `reseed`: Stored options.
+
+The process does not retain rejection-memory stacks. Adaptive solvers must not
+call `reject_step!` on it.
 """
-mutable struct SimpleNoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, RNGType} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+mutable struct SimpleNoiseProcess{
+        T, N, Tt, T2, T3, ZType, F, F2, CovType, inplace, RNGType,
+    } <:
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     dist::F
     bridge::F2
     t::Vector{Tt}
@@ -355,16 +404,20 @@ mutable struct SimpleNoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, RNGTy
     dZtilde::T3
     dWtmp::T2
     dZtmp::T3
+    covariance::CovType
     save_everystep::Bool
     iter::Int
     rng::RNGType
     reset::Bool
     reseed::Bool
 
-    function SimpleNoiseProcess{iip}(t0, W0, Z0, dist, bridge;
-            save_everystep = true,
-            rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
-            reset = true, reseed = true) where {iip}
+    function SimpleNoiseProcess{iip}(
+            t0, W0, Z0, dist, bridge;
+            save_everystep = true, covariance = nothing,
+            rng = Random.default_rng(),
+            reset = true, reseed = true
+        ) where {iip}
+        rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
         if Z0 == nothing
             Z = nothing
             curZ = nothing
@@ -380,14 +433,17 @@ mutable struct SimpleNoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, inplace, RNGTy
         end
         W = [copy(W0)]
         N = length((size(W0)..., length(W)))
-        new{eltype(eltype(W0)), N, typeof(t0), typeof(W0), typeof(dZ), typeof(Z),
-            typeof(dist), typeof(bridge), iip, typeof(rng)}(
+        return new{
+            eltype(eltype(W0)), N, typeof(t0), typeof(W0), typeof(dZ), typeof(Z),
+            typeof(dist), typeof(bridge), typeof(covariance), iip, typeof(rng),
+        }(
             dist, bridge, [t0], W, W, Z, t0,
             copy(W0), curZ, t0, copy(W0),
             dZ, copy(W0), dZtilde, copy(W0),
-            dZtmp,
+            dZtmp, covariance,
             save_everystep, 0, rng, reset,
-            reseed)
+            reseed
+        )
     end
 end
 (W::SimpleNoiseProcess)(t) = interpolate!(W, nothing, nothing, t)
@@ -396,7 +452,7 @@ end
 
 function SimpleNoiseProcess(t0, W0, Z0, dist, bridge; kwargs...)
     iip = DiffEqBase.isinplace(dist, 7)
-    SimpleNoiseProcess{iip}(t0, W0, Z0, dist, bridge; kwargs...)
+    return SimpleNoiseProcess{iip}(t0, W0, Z0, dist, bridge; kwargs...)
 end
 
 """
@@ -417,6 +473,24 @@ convergence testing.
 NoiseWrapper(source::AbstractNoiseProcess{T, N, Vector{T2}, inplace};
     reset = true, reverse = false, indx = nothing) where {T, N, T2, inplace}
 ```
+
+# Arguments
+- `source`: Existing noise process whose saved path will be replayed.
+
+# Keywords
+- `reset`: Whether solving a problem reinitializes the wrapper.
+- `reverse`: Whether interpolation follows the source path backwards.
+- `indx`: Initial source index. It defaults to the first index, or the last
+  index when `reverse = true`.
+
+# Fields
+- `t`, `W`, `Z`: The wrapper's saved replay path.
+- `curt`, `curW`, `curZ`: Current replay position and values.
+- `source`: Underlying process providing interpolation.
+- `reset`, `reverse`: Replay options.
+
+The saved path and current values are owned by the wrapper; the source is not
+mutated by interpolation.
 
 ## NoiseWrapper Example
 
@@ -471,7 +545,7 @@ plot!(sol2)
 plot!(sol3)
 ```
 
-![noise_process](assets/noise_process.png)
+![noise_process](../assets/noise_process.png)
 
 In this plot, `sol2` covers up `sol1` because they hit essentially the same
 values. You can see that `sol3` is similar to the others, because it's
@@ -485,7 +559,7 @@ plot!(sol2.W)
 plot!(sol3.W)
 ```
 
-![coupled_wiener](assets/coupled_wiener.png)
+![coupled_wiener](../assets/coupled_wiener.png)
 
 the coupled Wiener processes coincide at every other time point, and the intermediate
 timepoints were calculated according to a Brownian bridge.
@@ -511,10 +585,10 @@ plot(sol4)
 plot!(sol5)
 ```
 
-![SRI_SRIW1_diff](assets/SRI_SRIW1_diff.png)
+![SRI_SRIW1_diff](../assets/SRI_SRIW1_diff.png)
 """
 mutable struct NoiseWrapper{T, N, Tt, T2, T3, T4, ZType, inplace} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     t::Vector{Tt}
     u::Vector{T2}
     W::Vector{T2}
@@ -530,9 +604,11 @@ mutable struct NoiseWrapper{T, N, Tt, T2, T3, T4, ZType, inplace} <:
     reverse::Bool
 end
 
-function NoiseWrapper(source::AbstractNoiseProcess{T, N, Vector{T2}, inplace};
+function NoiseWrapper(
+        source::AbstractNoiseProcess{T, N, Vector{T2}, inplace};
         reset = true, reverse = false,
-        indx = nothing) where {T, N, T2, inplace}
+        indx = nothing
+    ) where {T, N, T2, inplace}
     if indx === nothing
         if reverse
             indx = length(source.t)
@@ -552,17 +628,20 @@ function NoiseWrapper(source::AbstractNoiseProcess{T, N, Vector{T2}, inplace};
     end
     W = [copy(source.W[indx])]
 
-    NoiseWrapper{
+    return NoiseWrapper{
         T, N, typeof(source.t[1]), typeof(source.W[1]), typeof(dZ), typeof(source),
-        typeof(Z), inplace}([source.t[indx]], W, W, Z, source.t[indx],
+        typeof(Z), inplace,
+    }(
+        [source.t[indx]], W, W, Z, source.t[indx],
         copy(source.W[indx]), curZ, source.t[indx],
-        copy(source.W[indx]), dZ, source, reset, reverse)
+        copy(source.W[indx]), dZ, source, reset, reverse
+    )
 end
 
 (W::NoiseWrapper)(t) = interpolate!(W, nothing, nothing, t)
 (W::NoiseWrapper)(u, p, t) = interpolate!(W, u, p, t)
 function (W::NoiseWrapper)(out1, out2, u, p, t)
-    interpolate!(out1, out2, W, u, p, t, reverse = W.reverse)
+    return interpolate!(out1, out2, W, u, p, t, reverse = W.reverse)
 end
 adaptive_alg(W::NoiseWrapper) = adaptive_alg(W.source)
 
@@ -584,8 +663,27 @@ NoiseFunction{iip}(t0, W, Z = nothing;
     reset = true) where {iip}
 ```
 
+# Arguments
+- `t0`: Initial time.
+- `W`: Primary function, called as `W(u, p, t)` or `W(out, u, p, t)`.
+- `Z`: Optional auxiliary function with the same calling convention.
+
+# Keywords
+- `noise_prototype`: Initial value and storage prototype for in-place functions.
+- `reset`: Whether solving a problem resets the current time and values.
+
+# Fields
+- `W`, `Z`: Primary and optional auxiliary functions.
+- `t0`, `curt`: Initial and current times.
+- `curW`, `curZ`: Current function values.
+- `dt`, `dW`, `dZ`: Proposed step and pending increments.
+- `reset`: Reset behavior.
+
+`NoiseFunction` evaluates a deterministic function lazily; it does not retain
+a complete saved path.
+
 Additionally, one can use an in-place function `W(out1,out2,t)` for more efficient
-generation of the arrays for mulitidimensional processes. When the in-place version
+generation of the arrays for multidimensional processes. When the in-place version
 is used without a dispatch for the out-of-place version, the `noise_prototype`
 needs to be set.
 
@@ -599,7 +697,7 @@ f(u, p, t) = exp(t)
 W = NoiseFunction(0.0, f)
 ```
 
-If it's mulitidimensional and an in-place function is used, the `noise_prototype`
+If it's multidimensional and an in-place function is used, the `noise_prototype`
 must be given. For example:
 
 ```julia
@@ -610,7 +708,7 @@ W = NoiseFunction(0.0, f, noise_prototype = rand(4))
 This allows you to put arbitrarily weird noise into SDEs and RODEs. Have fun.
 """
 mutable struct NoiseFunction{T, N, wType, zType, Tt, T2, T3, inplace} <:
-               AbstractNoiseProcess{T, N, nothing, inplace}
+    AbstractNoiseProcess{T, N, nothing, inplace}
     W::wType
     Z::zType
     curt::Tt
@@ -622,9 +720,11 @@ mutable struct NoiseFunction{T, N, wType, zType, Tt, T2, T3, inplace} <:
     t0::Tt
     reset::Bool
 
-    function NoiseFunction{iip}(t0, W, Z = nothing;
+    function NoiseFunction{iip}(
+            t0, W, Z = nothing;
             noise_prototype = W(nothing, nothing, t0),
-            reset = true) where {iip}
+            reset = true
+        ) where {iip}
         curt = t0
         dt = t0
         curW = copy(noise_prototype)
@@ -636,9 +736,14 @@ mutable struct NoiseFunction{T, N, wType, zType, Tt, T2, T3, inplace} <:
             curZ = copy(noise_prototype)
             dZ = copy(noise_prototype)
         end
-        new{typeof(noise_prototype), ndims(noise_prototype), typeof(W), typeof(Z),
-            typeof(curt), typeof(curW), typeof(curZ), iip}(W, Z, curt, curW, curZ,
-            dt, dW, dZ, t0, reset)
+        return new{
+            eltype(eltype(noise_prototype)), ndims(noise_prototype) + 1,
+            typeof(W), typeof(Z),
+            typeof(curt), typeof(curW), typeof(curZ), iip,
+        }(
+            W, Z, curt, curW, curZ,
+            dt, dW, dZ, t0, reset
+        )
     end
 end
 
@@ -660,16 +765,16 @@ function (W::NoiseFunction)(u, p, t)
     else
         out1 = W.W(u, p, t)
     end
-    out1, out2
+    return out1, out2
 end
 function (W::NoiseFunction)(out1, out2, u, p, t)
     W.W(out1, u, p, t)
-    W.Z !== nothing && W.Z(out2, u, p, t)
+    return W.Z !== nothing && W.Z(out2, u, p, t)
 end
 
 function NoiseFunction(t0, W, Z = nothing; kwargs...)
     iip = DiffEqBase.isinplace(W, 4)
-    NoiseFunction{iip}(t0, W, Z; kwargs...)
+    return NoiseFunction{iip}(t0, W, Z; kwargs...)
 end
 
 """
@@ -690,7 +795,7 @@ NoiseTransport{iip}(t0,
     RV,
     rv,
     Z = nothing;
-    rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    rng = Random.default_rng(),
     reset = true,
     reseed = true,
     noise_prototype = W(nothing, nothing, t0, rv)) where {iip}
@@ -700,14 +805,34 @@ NoiseTransport{iip}(t0,
 NoiseTransport(t0,
     W,
     RV;
-    rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    rng = Random.default_rng(),
     reset = true,
     reseed = true,
     kwargs...)
 ```
 
+# Arguments
+- `t0`: Initial time.
+- `W`: Primary transport function, called as `W(u, p, t, rv)` or
+  `W(out, u, p, t, rv)`.
+- `RV`: Random-variable generator, called as `RV(rng)` or `RV(rng, rv)`.
+- `rv`: Optional realization or mutable realization prototype.
+- `Z`: Optional auxiliary transport function.
+
+# Keywords
+- `rng`: Random number generator used to draw realizations.
+- `reset`: Whether solving a problem resets the process.
+- `reseed`: Whether a new realization is drawn when the process is reseeded.
+- `noise_prototype`: Initial output shape for in-place transport functions.
+
+# Fields
+- `W`, `Z`: Primary and optional auxiliary transport functions.
+- `RV`, `rv`: Random-variable generator and current realization.
+- `curt`, `curW`, `curZ`: Current time and transported values.
+- `rng`, `reset`, `reseed`: Randomness and reset controls.
+
 Additionally, one can use an in-place function `W(out, u, p, t, rv)` for more efficient
-generation of the arrays for mulitidimensional processes. When the in-place version
+generation of the arrays for multidimensional processes. When the in-place version
 is used without a dispatch for the out-of-place version, the `noise_prototype`
 needs to be set.
 
@@ -716,12 +841,6 @@ needs to be set.
 The `NoiseTransport` requires you to pass an initial time, a transport function, and a random variable. The random variable can be either out-of-place or in-place. It is assumed it is out-of-place when the realization is a subtype of `Number`, and in-place, when it is a subtype of `AbstractArray`. Here, a random variable is any function that accepts a random number generator, in the out-of-place case (e.g. `rand(rng)`), or a random number generator and a realization to be mutated (e.g. `rand!(rng, rv)`).
 
 An optional realization `rv` may be given. The realization `rv` is used in the first time an `AbstractRODEProblem` is solved. Subsequent runs of the same problem will draw a different realization from the random variable `RV`, unless `reseed` is set to false. In the case of a `NoiseProblem`, however, a new realization will happen at the first run already, and, in this case, `rv` can be regarded as a realization prototype, which is necessary in the case of a random vector.
-
-Pass `sample_initial = true` to `NoiseTransport(t0, W, RV, rv, Z; ...)` to draw a
-realization at construction. The default is `false`. For an array realization, the
-sampler writes to a private copy of `rv`. The constructor evaluates `W` and any `Z`
-at `t0` with the new realization and `u = p = nothing`. For in-place transport,
-`noise_prototype` supplies the output buffer shape.
 
 As a first example, let us implement the Gaussian noise `W(t) = sin(Yt)`, where `Y` is a normal random variable.
 
@@ -742,7 +861,7 @@ p = (π, 2π)
 W = NoiseTransport(t0, f, randn!, rv, noise_prototype = f(nothing, p, t0, rv))
 ```
 
-If the random process is expected to be mulitidimensional, it is preferable to use an in-place transport function, and, in this case, the `noise_prototype` must be given. Here is an example with a scalar random vector with a beta distribution, from `Distributions.jl`.
+If the random process is expected to be multidimensional, it is preferable to use an in-place transport function, and, in this case, the `noise_prototype` must be given. Here is an example with a scalar random vector with a beta distribution, from `Distributions.jl`.
 
 ```julia
 f!(out, u, p, t, rv) = (out .= sin.(rv * t))
@@ -752,7 +871,7 @@ rv = 0.0
 W = NoiseTransport(t0, f!, RV, rv, noise_prototype = zeros(4))
 ```
 
-We can also have a random vector with a mulitidimensional process, in which case an in-place version of `RV` is required. For example.
+We can also have a random vector with a multidimensional process, in which case an in-place version of `RV` is required. For example.
 
 ```julia
 using Random: randn!
@@ -774,7 +893,7 @@ W = NoiseTransport(t0, f!, RV!, rv, noise_prototype = zeros(3))
 A `NoiseTransport` can be used as driving noise for SDEs and RODEs. Have fun!
 """
 mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType, inplace} <:
-               AbstractNoiseProcess{T, N, nothing, inplace}
+    AbstractNoiseProcess{T, N, nothing, inplace}
     W::wType
     Z::zType
     curt::Tt
@@ -790,34 +909,34 @@ mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType,
     reset::Bool
     reseed::Bool
 
-    function NoiseTransport{iip}(t0, W, RV, rv, Z = nothing;
-            rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    function NoiseTransport{iip}(
+            t0, W, RV, rv, Z = nothing;
+            rng = Random.default_rng(),
             reset = true, reseed = true,
-            noise_prototype = nothing, initialize_from_realization = false) where {iip}
-        if noise_prototype === nothing || (initialize_from_realization && !iip)
             noise_prototype = W(nothing, nothing, t0, rv)
-        end
+        ) where {iip}
+        rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
         curt = t0
         dt = t0
         curW = copy(noise_prototype)
-        curZ = Z === nothing ? nothing : copy(noise_prototype)
-        if initialize_from_realization
-            if iip
-                W(curW, nothing, nothing, t0, rv)
-                if Z !== nothing
-                    Z(curZ, nothing, nothing, t0, rv)
-                end
-            elseif Z !== nothing
-                curZ = Z(nothing, nothing, t0, rv)
-            end
+        dW = copy(noise_prototype)
+        if Z === nothing
+            curZ = nothing
+            dZ = nothing
+        else
+            curZ = copy(noise_prototype)
+            dZ = copy(noise_prototype)
         end
-        dW = copy(curW)
-        dZ = curZ === nothing ? nothing : copy(curZ)
 
-        new{typeof(noise_prototype), ndims(noise_prototype), typeof(W), typeof(Z),
+        return new{
+            eltype(eltype(noise_prototype)), ndims(noise_prototype) + 1,
+            typeof(W), typeof(Z),
             typeof(curt), typeof(curW), typeof(curZ), typeof(RV), typeof(rv), typeof(rng),
-            iip}(W, Z, curt, curW, curZ,
-            dt, dW, dZ, t0, RV, rv, rng, reset, reseed)
+            iip,
+        }(
+            W, Z, curt, curW, curZ,
+            dt, dW, dZ, t0, RV, rv, rng, reset, reseed
+        )
     end
 end
 
@@ -839,39 +958,30 @@ function (W::NoiseTransport)(u, p, t, rv)
     else
         out1 = W.W(u, p, t, rv)
     end
-    out1, out2
+    return out1, out2
 end
 function (W::NoiseTransport)(out1, out2, u, p, t, rv)
     W.W(out1, u, p, t, rv)
-    W.Z !== nothing && W.Z(out2, u, p, t, rv)
+    return W.Z !== nothing && W.Z(out2, u, p, t, rv)
 end
 
-function NoiseTransport(t0, W, RV, rv, Z = nothing;
-        rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)), reset = true,
-        reseed = true, sample_initial = false, kwargs...)
+function NoiseTransport(
+        t0, W, RV, rv, Z = nothing;
+        rng = Random.default_rng(), reset = true,
+        reseed = true, kwargs...
+    )
     iip = DiffEqBase.isinplace(W, 5)
-
-    if sample_initial
-        if rv isa AbstractArray
-            rv = recursivecopy(rv)
-            RV(rng, rv)
-        else
-            rv = RV(rng)
-        end
-    end
-
-    NoiseTransport{iip}(t0, W, RV, rv, Z;
-        rng, reset, reseed, kwargs..., initialize_from_realization = sample_initial)
+    return NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, kwargs...)
 end
 
-function NoiseTransport(t0, W, RV; rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
-        reset = true, reseed = true, kwargs...)
+function NoiseTransport(
+        t0, W, RV; rng = Random.default_rng(),
+        reset = true, reseed = true, kwargs...
+    )
     iip = DiffEqBase.isinplace(W, 5)
-
     rv = RV(rng)
-
     Z = nothing
-    NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, kwargs...)
+    return NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, kwargs...)
 end
 
 """
@@ -894,8 +1004,25 @@ suggested that the grid size at least approximates the number of
 time steps in the integration to ensure accuracy.
 
 For a one-dimensional process, `W` should be an `AbstractVector` of `Number`s.
-For mulitidimensional processes, `W` should be an `AbstractVector` of the
+For multidimensional processes, `W` should be an `AbstractVector` of the
 `noise_prototype`.
+
+# Arguments
+- `t`: Strictly monotone time points.
+- `W`: Values at the time points, with `length(W) == length(t)`.
+- `Z`: Optional auxiliary values with the same time grid.
+
+# Keywords
+- `reset`: Whether solving a problem resets the current grid position.
+
+# Fields
+- `t`, `W`, `Z`: Input grid and primary/auxiliary values.
+- `curt`, `curW`, `curZ`: Current interpolated position and values.
+- `dt`, `dW`, `dZ`: Proposed step and pending increments.
+- `reset`: Reset behavior.
+
+Interpolation is linear. A grid is convenient for replaying sampled data, but
+it is not distributionally exact between sparse points.
 
 ## NoiseGrid
 
@@ -925,7 +1052,7 @@ We can then pass `W` as the `noise` argument of an `SDEProblem` to use it in
 an SDE.
 """
 mutable struct NoiseGrid{T, N, Tt, T2, T3, ZType, RefType, inplace} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     t::Vector{Tt}
     u::Vector{T2}
     W::Vector{T2}
@@ -962,8 +1089,11 @@ function NoiseGrid(t, W, Z = nothing; reset = true)
     end
 
     (val isa AbstractArray && !(val isa SArray)) ? iip = true : iip = false
-    NoiseGrid{typeof(val), ndims(val), typeof(dt), typeof(dW), typeof(dZ), typeof(Z),
-        typeof(cur_time), iip}(t,
+    return NoiseGrid{
+        eltype(eltype(val)), ndims(val) + 1, typeof(dt), typeof(dW), typeof(dZ),
+        typeof(Z), typeof(cur_time), iip,
+    }(
+        t,
         W,
         W,
         Z,
@@ -975,7 +1105,8 @@ function NoiseGrid(t, W, Z = nothing; reset = true)
         dZ,
         true,
         reset,
-        cur_time)
+        cur_time
+    )
 end
 
 (W::NoiseGrid)(t) = interpolate!(W, t)
@@ -1005,6 +1136,19 @@ final time point as `Inf`. Note that the time points do not have to match the
 time points of the future integration, since the interpolant of the SDE solution
 will be used. Thus, the limiting factor is error tolerance, and not hitting specific
 points.
+
+# Arguments
+- `source1`: Initialized `DEIntegrator` providing the primary noise path.
+- `source2`: Optional second integrator providing the auxiliary path.
+
+# Keywords
+- `reset`: Whether solving a problem reinitializes both copied integrators.
+
+# Fields
+- `source1`, `source2`: Deep-copied integrators used for interpolation.
+- `t`, `W`, `Z`: Saved source time points and values.
+- `curt`, `curW`, `curZ`: Current time and values.
+- `reset`: Reset behavior.
 
 ## NoiseApproximation Example
 
@@ -1043,7 +1187,7 @@ prob = SDEProblem(f, g, 1.0, (0.0, Inf), noise = W)
 The possibilities are endless.
 """
 mutable struct NoiseApproximation{T, N, Tt, T2, T3, S1, S2, ZType, inplace} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     t::Vector{Tt}
     u::Vector{T2}
     W::Vector{T2}
@@ -1059,9 +1203,11 @@ mutable struct NoiseApproximation{T, N, Tt, T2, T3, S1, S2, ZType, inplace} <:
     reset::Bool
 end
 
-function NoiseApproximation(source1::DEIntegrator,
+function NoiseApproximation(
+        source1::DEIntegrator,
         source2::Union{DEIntegrator, Nothing} = nothing;
-        reset = true)
+        reset = true
+    )
     _source1 = deepcopy(source1)
     _source2 = deepcopy(source2)
     if _source2 == nothing
@@ -1082,10 +1228,14 @@ function NoiseApproximation(source1::DEIntegrator,
     dt = _source1.dt
     curt = _source1.t
     _source1.opts.advance_to_tstop = true
-    NoiseApproximation{typeof(val), ndims(val), typeof(curt), typeof(curW), typeof(curZ),
+    return NoiseApproximation{
+        eltype(eltype(val)), ndims(val) + 1, typeof(curt), typeof(curW), typeof(curZ),
         typeof(_source1), typeof(_source2), typeof(Z),
-        isinplace(_source1.sol.prob)}(t, W, W, Z, curt, curW, curZ, dt, dW,
-        dZ, _source1, _source2, reset)
+        isinplace(_source1.sol.prob),
+    }(
+        t, W, W, Z, curt, curW, curZ, dt, dW,
+        dZ, _source1, _source2, reset
+    )
 end
 
 (W::NoiseApproximation)(t) = interpolate!(W, t)
@@ -1121,11 +1271,23 @@ as a keyword argument. The following keyword arguments are available:
     to speed up the simulation by reducing the recursion steps.
   - `search_depth` maximal search depth for the tree if `atol` is not reached.
   - `rng` the splittable PRNG used for generating the random numbers.
-    Default: `Threefry4x()` from the Random123 package.
+    Default: `Xoshiro()` from the Random package.
+
+# Fields
+- `dist`, `bridge`: Endpoint distribution and bridge callbacks.
+- `t`, `W`, `Z`: Cached endpoints and auxiliary values.
+- `curt`, `curW`, `curZ`: Current time and values.
+- `dt`, `dW`, `dZ`: Proposed step and pending increments.
+- `seeds`: Integer seeds used to make recursive bridge queries reproducible.
+- `atol`, `tree_depth`, `search_depth`, `rng`: Accuracy, cache, search, and
+  random-generation controls.
+
+The recursive cache and scratch buffers are implementation details; use the
+callable and step interfaces rather than mutating them directly.
 
 ## VirtualBrownianTree Example
 
-In this example, we define a mulitidimensional Brownian process based on a
+In this example, we define a multidimensional Brownian process based on a
 `VirtualBrownianTree` with a minimal `tree_depth=0` such that memory consumption
 is minimized.
 
@@ -1142,9 +1304,10 @@ runtime. Thus, the `VirtualBrownianTree` allows for trading off speed for memory
 in a simple manner.
 """
 mutable struct VirtualBrownianTree{
-    T, N, F, F2, Tt, T2, T3, T2tmp, T3tmp, seedType, tolType,
-    RNGType, inplace} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+        T, N, F, F2, Tt, T2, T3, T2tmp, T3tmp, seedType, tolType,
+        RNGType, inplace,
+    } <:
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     dist::F
     bridge::F2
     t::Vector{Tt} # tstart::Tt to tend::Tt
@@ -1170,14 +1333,16 @@ mutable struct VirtualBrownianTree{
     reset::Bool
 end
 
-function VirtualBrownianTree{iip}(t0, W0, Z0, dist, bridge;
+function VirtualBrownianTree{iip}(
+        t0, W0, Z0, dist, bridge;
         tend = nothing, Wend = nothing, Zend = nothing,
-        atol = 1e-10, tree_depth::Int = 4,
+        atol = 1.0e-10, tree_depth::Int = 4,
         search_depth = nothing,
-        rng = RandomNumbers.Random123.Threefry4x(),
-        reset = true) where {iip}
+        rng = Xoshiro(),
+        reset = true
+    ) where {iip}
     if search_depth == nothing
-        if atol < 1e-10
+        if atol < 1.0e-10
             search_depth = 50 # maximum search depth
         else
             search_depth = floor(Int, (-log2(atol) + 2))
@@ -1212,9 +1377,12 @@ function VirtualBrownianTree{iip}(t0, W0, Z0, dist, bridge;
         Zend = curW + bridge(dZ, nothing, tend - t0, nothing, nothing, nothing, rng)
     end
 
-    t, W, Z, seeds = create_VBT_cache(
+    t, W,
+        Z,
+        seeds = create_VBT_cache(
         bridge, t0, W0, Z0, tend, Wend, Zend, rng, tree_depth,
-        search_depth)
+        search_depth
+    )
 
     if iip
         W0tmp, W1tmp = copy(W0), copy(Wend)
@@ -1227,29 +1395,46 @@ function VirtualBrownianTree{iip}(t0, W0, Z0, dist, bridge;
         W0tmp, W1tmp, Z0tmp, Z1tmp = nothing, nothing, nothing, nothing
     end
 
-    VirtualBrownianTree{
-        typeof(W0), ndims(W0),
+    return VirtualBrownianTree{
+        eltype(eltype(W0)), ndims(W0) + 1,
         typeof(dist), typeof(bridge), typeof(curt), typeof(curW),
         typeof(curZ),
         typeof(W0tmp), typeof(Z0tmp), typeof(seeds[1]), typeof(atol),
         typeof(rng),
-        iip}(dist, bridge, t, W, W, Z, curt, curW, curZ, dt, dW, dZ, W0tmp,
+        iip,
+    }(
+        dist, bridge, t, W, W, Z, curt, curW, curZ, dt, dW, dZ, W0tmp,
         W1tmp, Z0tmp, Z1tmp, seeds, atol, rng, tree_depth,
-        search_depth, true, reset)
+        search_depth, true, reset
+    )
 end
 
 (W::VirtualBrownianTree)(t) = interpolate!(W, nothing, nothing, t)
 (W::VirtualBrownianTree)(u, p, t) = interpolate!(W, u, p, t)
 (W::VirtualBrownianTree)(out1, out2, u, p, t) = interpolate!(out1, out2, W, u, p, t)
 
-function VirtualBrownianTree(t0, W0, Z0 = nothing, dist = WHITE_NOISE_DIST,
-        bridge = VBT_BRIDGE; kwargs...)
-    VirtualBrownianTree{false}(t0, W0, Z0, dist, bridge; kwargs...)
+function VirtualBrownianTree(
+        t0, W0, Z0 = nothing, dist = WHITE_NOISE_DIST,
+        bridge = VBT_BRIDGE; kwargs...
+    )
+    return VirtualBrownianTree{false}(t0, W0, Z0, dist, bridge; kwargs...)
 end
 
-function VirtualBrownianTree!(t0, W0, Z0 = nothing, dist = INPLACE_WHITE_NOISE_DIST,
-        bridge = INPLACE_VBT_BRIDGE; kwargs...)
-    VirtualBrownianTree{true}(t0, W0, Z0, dist, bridge; kwargs...)
+"""
+    VirtualBrownianTree!(t0, W0, Z0 = nothing,
+        dist = INPLACE_WHITE_NOISE_DIST, bridge = INPLACE_VBT_BRIDGE; kwargs...)
+
+Construct an in-place `VirtualBrownianTree` noise process.
+
+This is the mutating-distribution variant of [`VirtualBrownianTree`](@ref). It
+uses `dist` and `bridge` functions that write noise increments into their output
+argument, which is useful when `W0` is an array-like noise prototype.
+"""
+function VirtualBrownianTree!(
+        t0, W0, Z0 = nothing, dist = INPLACE_WHITE_NOISE_DIST,
+        bridge = INPLACE_VBT_BRIDGE; kwargs...
+    )
+    return VirtualBrownianTree{true}(t0, W0, Z0, dist, bridge; kwargs...)
 end
 
 """
@@ -1279,14 +1464,39 @@ BoxWedgeTail{iip}(t0, W0, Z0, dist, bridge;
     box_grouping = :MinEntropy,
     sqeezing = true,
     save_everystep = true,
-    rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
+    rng = Random.default_rng(),
     reset = true, reseed = true) where {iip}
 ```
+
+# Arguments
+- `t0`: Initial time.
+- `W0`: Two-dimensional Brownian initial value.
+- `Z0`: Optional auxiliary process value.
+- `dist`, `bridge`: In-place or out-of-place increment callbacks.
+
+# Keywords
+- `rtol`: Relative tolerance used to build the stochastic-area density.
+- `nr`, `na`, `nz`: Discretization levels for radius, angle, and tail grids.
+- `box_grouping`: `:MinEntropy`, `:Columns`, or `:none`.
+- `sqeezing`: Whether the wedge sampler uses squeezing bounds.
+- `save_everystep`, `rng`, `reset`, `reseed`: Standard process controls.
+
+# Fields
+- `t`, `W`, `Z`: Saved times and primary/auxiliary values.
+- `A`: Saved stochastic-area values.
+- `curt`, `curW`, `curZ`, `curA`: Current state.
+- `rtol`, `Δr`, `Δa`, `Δz`: Stochastic-area discretization controls.
+- `boxes`, `wedges`, `tails`: Sampling tables used by the implementation.
+
+The sampling tables are generated data, not extension points. Use the process
+and step interfaces rather than mutating them directly.
 """
-mutable struct BoxWedgeTail{T, N, Tt, TA, T2, T3, ZType, F, F2, inplace, RNGType, tolType,
-    spacingType, jpdfType, boxType, wedgeType, tailType,
-    distBWTType, distΠType} <:
-               AbstractNoiseProcess{T, N, Vector{T2}, inplace}
+mutable struct BoxWedgeTail{
+        T, N, Tt, TA, T2, T3, ZType, F, F2, inplace, RNGType, tolType,
+        spacingType, jpdfType, boxType, wedgeType, tailType,
+        distBWTType, distΠType,
+    } <:
+    AbstractNoiseProcess{T, N, Vector{T2}, inplace}
     dist::F
     bridge::F2
     t::Vector{Tt}
@@ -1325,13 +1535,16 @@ mutable struct BoxWedgeTail{T, N, Tt, TA, T2, T3, ZType, F, F2, inplace, RNGType
     distΠ::distΠType
 end
 
-function BoxWedgeTail{iip}(t0, W0, Z0, dist, bridge;
-        rtol = 1e-8, nr = 4, na = 4, nz = 10,
+function BoxWedgeTail{iip}(
+        t0, W0, Z0, dist, bridge;
+        rtol = 1.0e-8, nr = 4, na = 4, nz = 10,
         box_grouping = :MinEntropy,
         sqeezing = true,
         save_everystep = true,
-        rng = Xorshifts.Xoroshiro128Plus(rand(UInt64)),
-        reset = true, reseed = true) where {iip}
+        rng = Random.default_rng(),
+        reset = true, reseed = true
+    ) where {iip}
+    rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
     if Z0 === nothing
         Z = nothing
         curZ = nothing
@@ -1367,32 +1580,47 @@ function BoxWedgeTail{iip}(t0, W0, Z0, dist, bridge;
 
     # generate boxes
     if box_grouping == :MinEntropy
-        box, probability, offset = generate_boxes2(jpdf, Δr, Δa, Δz, one(Δr), one(Δa),
-            one(Δz) / 64, rM, aM)
+        box, probability,
+            offset = generate_boxes2(
+            jpdf, Δr, Δa, Δz, one(Δr), one(Δa),
+            one(Δz) / 64, rM, aM
+        )
         dist_box = Distributions.Categorical(probability / sum(probability))
-        boxes = BoxGeneration2{typeof(box), typeof(probability), typeof(offset),
-            typeof(dist_box)}(box,
+        boxes = BoxGeneration2{
+            typeof(box), typeof(probability), typeof(offset),
+            typeof(dist_box),
+        }(
+            box,
             probability,
             offset,
-            dist_box)
+            dist_box
+        )
     elseif box_grouping == :Columns
         box, probability, offset = generate_boxes1(jpdf, Δr, Δa, Δz, rM, aM)
         val1 = sum(probability)
         dist_box = Distributions.Categorical(probability / val1)
-        boxes = BoxGeneration1{typeof(box), typeof(probability), typeof(offset),
-            typeof(dist_box)}(box,
+        boxes = BoxGeneration1{
+            typeof(box), typeof(probability), typeof(offset),
+            typeof(dist_box),
+        }(
+            box,
             probability,
             offset,
-            dist_box)
+            dist_box
+        )
     elseif box_grouping == :none
         box, probability, offset = generate_boxes3(jpdf, Δr, Δa, Δz, rM, aM)
         val1 = sum(probability)
         dist_box = Distributions.Categorical(probability / val1)
-        boxes = BoxGeneration3{typeof(box), typeof(probability), typeof(offset),
-            typeof(dist_box)}(box,
+        boxes = BoxGeneration3{
+            typeof(box), typeof(probability), typeof(offset),
+            typeof(dist_box),
+        }(
+            box,
             probability,
             offset,
-            dist_box)
+            dist_box
+        )
     else
         error("Available options for box grouping are :MinEntropy, :Columns, and :none.")
     end
@@ -1400,22 +1628,28 @@ function BoxWedgeTail{iip}(t0, W0, Z0, dist, bridge;
     # generate wedges
     box, probability, offset = generate_wedges(jpdf, Δr, Δa, Δz, rM, aM, offset, sqeezing)
     dist_box = Distributions.Categorical(probability / sum(probability))
-    wedges = Wedges{typeof(box), typeof(probability), typeof(offset),
-        typeof(dist_box)}(box,
+    wedges = Wedges{
+        typeof(box), typeof(probability), typeof(offset),
+        typeof(dist_box),
+    }(
+        box,
         probability,
         offset,
-        dist_box)
+        dist_box
+    )
 
     # set up tail approximation
     tails = TailApproxs(rM, aM)
 
     # distribution to decide if sample should be drawn from boxes, wedges or tail
     if nr == 4 && na == 4 && nz == 10
-        distBWT = Distributions.Categorical([
-            0.9118576049804688,
-            0.08546645498798722,
-            0.002675940031544033
-        ])
+        distBWT = Distributions.Categorical(
+            [
+                0.9118576049804688,
+                0.08546645498798722,
+                0.002675940031544033,
+            ]
+        )
     else
         error("Cubature not implemented but needed for a different discretization. Please report this error.")
     end
@@ -1423,29 +1657,55 @@ function BoxWedgeTail{iip}(t0, W0, Z0, dist, bridge;
     # distribution between 0 and 2pi to convert r to dWs
     distΠ = Distributions.Uniform(zero(rM), convert(typeof(rM), 2 * pi))
 
-    BoxWedgeTail{eltype(eltype(W0)), N, typeof(t0), typeof(A0), typeof(W0), typeof(dZ),
+    return BoxWedgeTail{
+        eltype(eltype(W0)), N, typeof(t0), typeof(A0), typeof(W0), typeof(dZ),
         typeof(Z),
         typeof(dist), typeof(bridge), iip, typeof(rng), typeof(Δr), typeof(rtol),
         typeof(jpdf), typeof(boxes), typeof(wedges), typeof(tails),
-        typeof(distBWT), typeof(distΠ)}(dist, bridge, [t0], [A0], W, W, Z, t0, A0,
+        typeof(distBWT), typeof(distΠ),
+    }(
+        dist, bridge, [t0], [A0], W, W, Z, t0, A0,
         copy(W0), curZ, t0, copy(W0), dZ, copy(W0),
         dZtilde, copy(W0), dZtmp,
         save_everystep, 0, rng, reset, reseed,
         rtol, Δr, Δa, Δz, rM, aM, jpdf, boxes,
         wedges,
-        sqeezing, tails, distBWT, distΠ)
+        sqeezing, tails, distBWT, distΠ
+    )
 end
 
 (W::BoxWedgeTail)(t) = interpolate!(W, nothing, nothing, t)
 (W::BoxWedgeTail)(u, p, t) = interpolate!(W, u, p, t)
 (W::BoxWedgeTail)(out1, out2, u, p, t) = interpolate!(out1, out2, W, u, p, t)
 
-function BoxWedgeTail(t0, W0, Z0 = nothing, dist = WHITE_NOISE_DIST,
-        bridge = WHITE_NOISE_BRIDGE; kwargs...)
-    BoxWedgeTail{false}(t0, W0, Z0, dist, bridge; kwargs...)
+function BoxWedgeTail(
+        t0, W0, Z0 = nothing, dist = WHITE_NOISE_DIST,
+        bridge = WHITE_NOISE_BRIDGE; kwargs...
+    )
+    return BoxWedgeTail{false}(t0, W0, Z0, dist, bridge; kwargs...)
 end
 
-function BoxWedgeTail!(t0, W0, Z0 = nothing, dist = INPLACE_WHITE_NOISE_DIST,
-        bridge = INPLACE_WHITE_NOISE_BRIDGE; kwargs...)
-    BoxWedgeTail{true}(t0, W0, Z0, dist, bridge; kwargs...)
+"""
+    BoxWedgeTail!(t0, W0, Z0 = nothing,
+        dist = INPLACE_WHITE_NOISE_DIST, bridge = INPLACE_WHITE_NOISE_BRIDGE; kwargs...)
+
+Construct an in-place `BoxWedgeTail` noise process.
+
+This is the mutating-distribution variant of [`BoxWedgeTail`](@ref) for
+two-dimensional Brownian processes with stochastic area. The supplied `dist` and
+`bridge` functions must write their increments into the provided output arrays.
+"""
+function BoxWedgeTail!(
+        t0, W0, Z0 = nothing, dist = INPLACE_WHITE_NOISE_DIST,
+        bridge = INPLACE_WHITE_NOISE_BRIDGE; kwargs...
+    )
+    return BoxWedgeTail{true}(t0, W0, Z0, dist, bridge; kwargs...)
 end
+
+const NoiseProcessType = Union{
+    NoiseProcess, SimpleNoiseProcess, NoiseWrapper, NoiseFunction, NoiseTransport,
+    NoiseGrid, NoiseApproximation, VirtualBrownianTree, BoxWedgeTail,
+}
+
+@inline _isinplace(::Type{<:AbstractNoiseProcess{T, N, S, inplace}}) where {T, N, S, inplace} = inplace
+@inline isinplace(W::NoiseProcessType) = _isinplace(typeof(W))

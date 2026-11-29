@@ -1,26 +1,31 @@
 module DiffEqNoiseProcess
 
-using ResettableStacks, DiffEqBase, RecipesBase
-using RecursiveArrayTools, StaticArraysCore, Random, Statistics
-using LinearAlgebra
+using ResettableStacks: ResettableStacks
+using DiffEqBase: DiffEqBase
+using RecipesBase: RecipesBase
+using RecursiveArrayTools: RecursiveArrayTools, recursivecopy
+using StaticArraysCore: StaticArraysCore, SArray
+using Random: Random, AbstractRNG, randn!, Xoshiro
+using Statistics: Statistics
+using LinearAlgebra: LinearAlgebra, Diagonal, mul!, svd
 
-import RandomNumbers: Xorshifts
+import DiffEqBase: isinplace, DEIntegrator
 
-import RandomNumbers, Random123
+import SciMLBase
+import SciMLBase: add_tstop!, reinit!, AbstractNoiseProcess, AbstractNoiseProblem
 
-import DiffEqBase: isinplace,
-                   solve, AbstractNoiseProcess,
-                   DEIntegrator, AbstractNoiseProblem
+import CommonSolve: step!
 
 import PoissonRandom, Distributions
 
-import QuadGK, Optim
+import QuadGK
+using PrecompileTools: @compile_workload, @setup_workload
 
 import GPUArraysCore
 
-using Markdown
-
 using DiffEqBase: @..
+
+using Base: deleteat!, convert, copyto!
 
 include("types.jl")
 include("copy_noise_types.jl")
@@ -43,15 +48,7 @@ include("noise_interfaces/noise_transport_interface.jl")
 include("noise_interfaces/common.jl")
 include("correlated_noisefunc.jl")
 include("pCN.jl")
-
-import Requires
-@static if !isdefined(Base, :get_extension)
-    function __init__()
-        Requires.@require ReverseDiff="37e2e3b7-166d-5795-8a7a-e32c996b4267" begin
-            include("../ext/DiffEqNoiseProcessReverseDiffExt.jl")
-        end
-    end
-end
+include("precompile.jl")
 
 export RSWM
 

@@ -1,8 +1,10 @@
-DiffEqBase.has_reinit(i::AbstractNoiseProcess) = true
-function DiffEqBase.reinit!(W::Union{NoiseProcess, NoiseApproximation}, dt;
+DiffEqBase.has_reinit(i::NoiseProcessType) = true
+function DiffEqBase.reinit!(
+        W::Union{NoiseProcess, NoiseApproximation}, dt;
         t0 = W.t[1],
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     if erase_sol
         resize!(W.t, 1)
         resize!(W.W, 1)
@@ -54,10 +56,12 @@ function DiffEqBase.reinit!(W::Union{NoiseProcess, NoiseApproximation}, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::VirtualBrownianTree, dt;
+function DiffEqBase.reinit!(
+        W::VirtualBrownianTree, dt;
         t0 = W.t[1],
         erase_sol = false,
-        setup_next = true)
+        setup_next = true
+    )
 
     # Back to noise's starting state
     W.curt = first(W.t)
@@ -87,18 +91,22 @@ function DiffEqBase.reinit!(W::VirtualBrownianTree, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::NoiseGrid, dt;
+function DiffEqBase.reinit!(
+        W::NoiseGrid, dt;
         t0 = W.t[1],
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     W.curt = t0
     W.dt = dt
     if t0 == W.t[1]
         idx = 1
     else
         tdir = sign(W.t[2] - W.t[1])
-        @inbounds idx = searchsortedfirst(W.t, t0 - tdir * 10eps(typeof(t0)),
-            rev = tdir < 0)
+        @inbounds idx = searchsortedfirst(
+            W.t, t0 - tdir * 10eps(typeof(t0)),
+            rev = tdir < 0
+        )
         # (tdir < 0) && (idx -= one(idx))
     end
 
@@ -118,10 +126,12 @@ function DiffEqBase.reinit!(W::NoiseGrid, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::AbstractNoiseProcess, dt;
+function DiffEqBase.reinit!(
+        W::Union{SimpleNoiseProcess, BoxWedgeTail}, dt;
         t0 = W.t[1],
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     W.curt = t0
     W.dt = dt
 
@@ -129,10 +139,12 @@ function DiffEqBase.reinit!(W::AbstractNoiseProcess, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::NoiseFunction, dt;
+function DiffEqBase.reinit!(
+        W::NoiseFunction, dt;
         t0 = W.t0,
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     W.curt = t0
     W.dt = dt
 
@@ -155,10 +167,12 @@ function DiffEqBase.reinit!(W::NoiseFunction, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::NoiseTransport, dt;
+function DiffEqBase.reinit!(
+        W::NoiseTransport, dt;
         t0 = W.t0,
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     W.curt = t0
     W.dt = dt
 
@@ -187,10 +201,12 @@ function DiffEqBase.reinit!(W::NoiseTransport, dt;
     return nothing
 end
 
-function DiffEqBase.reinit!(W::NoiseWrapper, dt;
+function DiffEqBase.reinit!(
+        W::NoiseWrapper, dt;
         t0 = W.t[1],
         erase_sol = true,
-        setup_next = false)
+        setup_next = false
+    )
     W.curt = t0
     W.dt = dt
 
@@ -213,17 +229,34 @@ function DiffEqBase.reinit!(W::NoiseWrapper, dt;
     return nothing
 end
 
-function Base.reverse(W::AbstractNoiseProcess)
-    if W isa NoiseGrid
-        if W.Z === nothing
-            backwardnoise = NoiseGrid(reverse(W.t), reverse(W.W))
-        else
-            backwardnoise = NoiseGrid(reverse(W.t), reverse(W.W), reverse(W.Z))
-        end
+function Base.reverse(W::NoiseGrid)
+    if W.Z === nothing
+        return NoiseGrid(reverse(W.t), reverse(W.W))
     else
-        W.save_everystep = false
-        backwardnoise = NoiseWrapper(W, reverse = true)
+        return NoiseGrid(reverse(W.t), reverse(W.W), reverse(W.Z))
     end
-    return backwardnoise
+end
+
+function Base.reverse(
+        W::Union{
+            NoiseProcess, SimpleNoiseProcess, NoiseWrapper, NoiseFunction, NoiseTransport,
+            NoiseApproximation, BoxWedgeTail,
+        }
+    )
+    W.save_everystep = false
+    return NoiseWrapper(W, reverse = true)
 end
 Base.reverse(W::VirtualBrownianTree) = W
+
+for WType in (SimpleNoiseProcess, NoiseFunction, NoiseTransport, VirtualBrownianTree, BoxWedgeTail),
+        PType in (NoiseApproximation, NoiseGrid)
+    @eval function interpolate!(W::$WType, u, p::$PType, t)
+        return invoke(interpolate!, Tuple{$WType, Any, Any, Any}, W, u, p, t)
+    end
+end
+
+for WType in (NoiseProcess, NoiseWrapper), PType in (NoiseApproximation, NoiseGrid)
+    @eval function interpolate!(W::$WType, u, p::$PType, t; reverse = false)
+        return invoke(interpolate!, Tuple{$WType, Any, Any, Any}, W, u, p, t; reverse)
+    end
+end

@@ -3,11 +3,11 @@ end
 
 function interpolate!(W::NoiseApproximation, t)
     W.Z !== nothing ? z = W.source2.sol(t) : z = nothing
-    W.source1.sol(t), z
+    return W.source1.sol(t), z
 end
 
 function interpolate!(out1, out2, W::NoiseApproximation, t)
-    W.source1.sol(out1, t), W.source2.sol(out2, t)
+    return W.source1.sol(out1, t), W.source2.sol(out2, t)
 end
 
 function calculate_step!(W::NoiseApproximation, dt, u, p)
@@ -36,17 +36,20 @@ function calculate_step!(W::NoiseApproximation, dt, u, p)
 end
 
 function accept_step!(W::NoiseApproximation, dt, u, p, setup_next = true)
+    # Snap onto the source solution values that `calculate_step!` prepared as the
+    # step target. Accumulating `curW += dW` can miss that endpoint by 1 ULP
+    # because `curW + (target - curW)` is not always exactly `target` in Float64.
     if isinplace(W)
-        W.curW .+= W.dW
+        W.curW .= W.source1.u
     else
-        W.curW += W.dW
+        W.curW = copy(W.source1.u)
     end
-    W.curt += W.dt
+    W.curt = W.source1.t
     if W.Z !== nothing
         if isinplace(W)
-            W.curZ .+= W.dZ
+            W.curZ .= W.source2.u
         else
-            W.curZ += W.dZ
+            W.curZ = copy(W.source2.u)
         end
     end
 

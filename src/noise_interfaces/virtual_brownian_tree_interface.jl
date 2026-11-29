@@ -21,7 +21,7 @@ function interpolate!(W::VirtualBrownianTree, u, p, t)
     end
 
     @inbounds if (t isa Union{Rational, Integer} && ts[i] == t) ||
-                 (isapprox(t, ts[i]; atol = 100eps(typeof(t)), rtol = 100eps(t)))
+            (isapprox(t, ts[i]; atol = 100eps(typeof(t)), rtol = 100eps(t)))
         val1 = timeseries[i]
         W.dZ !== nothing ? val2 = timeseries2[i] : val2 = nothing
     elseif ts[i - 1] == t # Can happen if it's the first value!
@@ -29,16 +29,22 @@ function interpolate!(W::VirtualBrownianTree, u, p, t)
         W.dZ !== nothing ? val2 = timeseries2[i - 1] : val2 = nothing
     else
         if W.dZ !== nothing
-            val1, val2 = search_VBT(t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
+            val1,
+                val2 = search_VBT(
+                t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
                 timeseries[i],
-                timeseries2[i - 1], timeseries2[i], W, W.rng)
+                timeseries2[i - 1], timeseries2[i], W, W.rng
+            )
         else
-            val1, val2 = search_VBT(t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
+            val1,
+                val2 = search_VBT(
+                t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
                 timeseries[i],
-                nothing, nothing, W, W.rng)
+                nothing, nothing, W, W.rng
+            )
         end
     end
-    val1, val2
+    return val1, val2
 end
 
 function interpolate!(out1, out2, W::VirtualBrownianTree, u, p, t)
@@ -56,7 +62,7 @@ function interpolate!(out1, out2, W::VirtualBrownianTree, u, p, t)
     end
 
     @inbounds if (t isa Union{Rational, Integer} && ts[i] == t) ||
-                 (isapprox(t, ts[i]; atol = 100eps(typeof(t)), rtol = 100eps(t)))
+            (isapprox(t, ts[i]; atol = 100eps(typeof(t)), rtol = 100eps(t)))
         copyto!(out1, timeseries[i])
         W.dZ !== nothing && copyto!(out2, timeseries2[i])
     elseif ts[i - 1] == t # Can happen if it's the first value!
@@ -64,13 +70,17 @@ function interpolate!(out1, out2, W::VirtualBrownianTree, u, p, t)
         W.dZ !== nothing && copyto!(out2, timeseries2[i - 1])
     else
         if W.dZ !== nothing
-            search_VBT!(out1, out2, t, seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
+            search_VBT!(
+                out1, out2, t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
                 timeseries[i],
-                timeseries2[i - 1], timeseries2[i], W, W.rng)
+                timeseries2[i - 1], timeseries2[i], W, W.rng
+            )
         else
-            search_VBT!(out1, out2, t, seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
+            search_VBT!(
+                out1, out2, t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
                 timeseries[i],
-                nothing, nothing, W, W.rng)
+                nothing, nothing, W, W.rng
+            )
         end
     end
     return nothing
@@ -148,24 +158,33 @@ end
 
 # split seeds
 
-# for counter-based RNGs
-function split_VBT_seed(rng::Random123.AbstractR123, parent_seed, current_depth, Nt)
+# For deterministic seeding with integer seeds.
+# Each tree node gets a unique integer seed derived from its parent's seed
+# and position in the tree. This allows reproducible random number generation
+# for each node regardless of traversal order.
+function split_VBT_seed(rng::AbstractRNG, parent_seed::Integer, current_depth, Nt)
+    # Compute child seeds by splitting the seed range
+    # Each level halves the range, ensuring non-overlapping seeds.
+    # Use Int64 for the power so 2^(depth+1) does not overflow Int32 (which
+    # wraps to 0 and then DivideError on ÷).
+    offset = (Int64(Nt) - 1) ÷ (Int64(2)^(current_depth + 1))
+    seed_l = Int64(parent_seed) - offset
+    seed_r = Int64(parent_seed) + offset
 
-    # seed left
-    seed_l = convert(typeof(parent_seed), parent_seed - (Nt - 1) ÷ 2^(current_depth + 1))
-    # seed right
-    seed_r = convert(typeof(parent_seed), parent_seed + (Nt - 1) ÷ 2^(current_depth + 1))
-
-    RandomNumbers.Random123.set_counter!(rng, parent_seed)
-    return seed_l, seed_r, parent_seed
+    # Set RNG to deterministic state based on parent seed
+    Random.seed!(rng, parent_seed)
+    return seed_l, seed_r, Int64(parent_seed)
 end
 
 # create the cache of the VBT with depth tree_depth
 function create_VBT_cache(
-        bridge, t0, W0, Z0, tend, Wend, Zend, rng::Random123.AbstractR123,
-        tree_depth, search_depth)
-    # total number of cached time steps and W values
-    Nt = Int(2^search_depth + 1)
+        bridge, t0, W0, Z0, tend, Wend, Zend, rng::AbstractRNG,
+        tree_depth, search_depth
+    )
+    # total number of cached time steps and W values.
+    # Must use Int64: on 32-bit Julia, 2^35 (default search_depth for atol=1e-10)
+    # wraps Int32 to 0, collapsing Nt to 1 and zeroing all seed offsets.
+    Nt = Int64(2)^Int64(search_depth) + one(Int64)
 
     ts = [t0, tend]
     Ws = [W0, Wend]
@@ -178,27 +197,31 @@ function create_VBT_cache(
         Zs = [nothing]
     end
 
-    seeds = [convert(typeof(rng.ctr1), rng.ctr1 + (Nt + 1) / 2)]
+    # Use an integer seed for the root node. We generate a random initial seed
+    # from the RNG and add an offset to center the seed range.
+    # This allows child seeds to be computed by adding/subtracting offsets.
+    # Int64 keeps the seed space wide enough on 32-bit Julia (Int === Int32).
+    initial_seed = abs(rand(rng, Int64)) % (Int64(Nt) * 1000) + (Int64(Nt) + 1) ÷ 2
+    seeds = Int64[initial_seed]
 
     q = 1 // 2
 
-    for level in 1:Int(tree_depth)
+    for depth in 1:Int(tree_depth)
         new_ts = Vector{typeof(t0)}(undef, 0)
         new_Ws = Vector{typeof(W0)}(undef, 0)
         if Z0 !== nothing
             new_Zs = Vector{typeof(Z0)}(undef, 0)
         else
-            new_Zs = [nothing]
+            new_Zs = Nothing[]
         end
-        new_seeds = Vector{typeof(rng.ctr1)}(undef, 0)
+        new_seeds = similar(seeds, 0)
         for (i, parent) in enumerate(seeds)
-            seed_l, seed_r, seed_v = split_VBT_seed(rng, parent, level, Nt)
-            append!(new_seeds, [seed_l, seed_r])
+            seed_l, seed_r, seed_v = split_VBT_seed(rng, parent, depth, Nt)
+            push!(new_seeds, seed_l, seed_r)
 
             t0, t1 = ts[i], ts[i + 1]
             W0tmp, W1tmp = Ws[i], Ws[i + 1]
             t = (t0 + t1) / 2
-
             h = t1 - t0
             #q = (t-t0)/h # == 1//2 defined above
 
@@ -210,8 +233,8 @@ function create_VBT_cache(
                 append!(new_Zs, z)
             end
 
-            append!(new_ts, [t0, t])
-            append!(new_Ws, [W0tmp, w])
+            push!(new_ts, t0, t)
+            push!(new_Ws, W0tmp, w)
         end
         push!(new_ts, tend)
         push!(new_Ws, Wend)
@@ -230,9 +253,11 @@ function create_VBT_cache(
     return ts, Ws, Zs, seeds
 end
 
-function search_VBT(t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
-        rng::Random123.AbstractR123)
-    Nt = Int(2^W.search_depth + 1)
+function search_VBT(
+        t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
+        rng::AbstractRNG
+    )
+    Nt = Int64(2)^Int64(W.search_depth) + one(Int64)
     depth = Int(W.tree_depth + 1)
     seed_l, seed_r, seed_v = split_VBT_seed(rng, seed, depth, Nt)
 
@@ -250,6 +275,7 @@ function search_VBT(t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
 
     # create a buffer
     W0tmp, W1tmp = copy(W0), copy(W1)
+    Z0tmp = Z1tmp = nothing
     if Z0 !== nothing
         Z0tmp, Z1tmp = copy(Z0), copy(Z1)
     end
@@ -278,17 +304,21 @@ function search_VBT(t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
 
         out1 = W.bridge(W.dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
-            out2 = W.bridge(W.dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing,
-                rng)
+            out2 = W.bridge(
+                W.dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing,
+                rng
+            )
         end
     end
 
     return out1, out2
 end
 
-function search_VBT!(out1, out2, t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
-        rng::Random123.AbstractR123)
-    Nt = Int(2^W.search_depth + 1)
+function search_VBT!(
+        out1, out2, t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
+        rng::AbstractRNG
+    )
+    Nt = Int64(2)^Int64(W.search_depth) + one(Int64)
     depth = Int(W.tree_depth + 1)
     seed_l, seed_r, seed_v = split_VBT_seed(rng, seed, depth, Nt)
 
@@ -307,8 +337,10 @@ function search_VBT!(out1, out2, t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrow
     W.bridge(out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        W.bridge(out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-            rng)
+        W.bridge(
+            out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
+            rng
+        )
     end
 
     while (abs(t - tmid) > W.atol && depth < W.search_depth)
@@ -333,12 +365,15 @@ function search_VBT!(out1, out2, t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrow
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        W.bridge(out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
-            rng)
+        W.bridge(
+            out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
+            rng
+        )
         if Z0 !== nothing
             W.bridge(
                 out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-                rng)
+                rng
+            )
         end
     end
 
