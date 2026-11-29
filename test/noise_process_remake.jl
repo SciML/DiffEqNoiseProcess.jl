@@ -258,3 +258,98 @@ end
         @test source.save_everystep && source.reset && source.reseed
     end
 end
+
+@testset "In-place bridge checkpoint ownership" begin
+    using DiffEqNoiseProcess, Random, Test
+    using SciMLBase: reinit!, remake
+
+    @testset "Step before restarting" begin
+        initial = [1.0, 2.0]
+        endpoint = [4.0, 5.0]
+        original = BrownianBridge!(0.0, 1.0, initial, copy(endpoint); rng = Xoshiro(42))
+        continued = remake(original)
+        for process in (original, continued)
+            @test only(process.S₁.data)[2] !== only(process.reinitS₁.data)[2]
+            process.dt = 0.5
+            setup_next_step!(process, nothing, nothing)
+            accept_step!(process, 0.5, nothing, nothing)
+            accept_step!(process, 0.5, nothing, nothing, false)
+            @test process.curt == 1.0
+            @test process.curW ≈ endpoint
+            @test only(process.reinitS₁.data)[2] == endpoint - initial
+        end
+
+        rebuilt = remake(original; t0 = 0.0)
+        for process in (continued, original, rebuilt)
+            reinit!(process, 1.0; setup_next = true)
+            accept_step!(process, 1.0, nothing, nothing, false)
+            @test process.curt == 1.0
+            @test process.curW == endpoint
+        end
+    end
+
+    @testset "Primary and auxiliary buffers" begin
+        for process in (
+                BrownianBridge!(0.0, 1.0, zeros(2), ones(2), zeros(2), ones(2)),
+                GeometricBrownianBridge!(0.1, 0.2, 0.0, 1.0, ones(2), fill(2.0, 2), ones(2), fill(2.0, 2)),
+                CompoundPoissonBridge!((out, u, p, t) -> fill!(out, 1.0), 0.0, 1.0, zeros(2), ones(2)),
+                OrnsteinUhlenbeckBridge!(0.1, 0.0, 0.2, 0.0, 1.0, zeros(2), ones(2)),
+            )
+            active = only(process.S₁.data)
+            checkpoint = only(process.reinitS₁.data)
+            @test active == checkpoint
+            @test active[2] !== checkpoint[2]
+            if active[3] !== nothing
+                @test active[3] !== checkpoint[3]
+            end
+        end
+    end
+end
+
+@testset "Correlated remake prototypes" begin
+    using DiffEqNoiseProcess, Random, Test
+    using SciMLBase: remake
+
+    covariance = [1.0 0.3; 0.3 1.0]
+    dt = 0.25
+    for constructor in (CorrelatedWienerProcess, CorrelatedWienerProcess!)
+        source = constructor(covariance, 0.0, zeros(2); rng = Xoshiro(42))
+        @test_throws DimensionMismatch remake(source; W0 = zeros(3))
+        @test_throws DimensionMismatch remake(source; Z0 = zeros(3))
+        @test_throws DimensionMismatch remake(source; W0 = zeros(1, 2))
+        @test_throws DimensionMismatch remake(source; Z0 = zeros(2, 1, 1))
+
+        for dims in ((2,), (2, 1))
+            W0, Z0 = fill(2.0, dims), fill(3.0, dims)
+            rebuilt = remake(source; W0, Z0)
+            reference = constructor(covariance, 0.0, W0, Z0; rng = Xoshiro(42))
+            calculate_step!(rebuilt, dt, nothing, nothing)
+            calculate_step!(reference, dt, nothing, nothing)
+            accept_step!(rebuilt, dt, nothing, nothing, false)
+            accept_step!(reference, dt, nothing, nothing, false)
+            @test rebuilt.curW == reference.curW
+            @test rebuilt.curZ == reference.curZ
+        end
+
+        with_aux = constructor(covariance, 0.0, zeros(2), zeros(2); rng = Xoshiro(42))
+        rebuilt = remake(with_aux; Z0 = nothing)
+        calculate_step!(rebuilt, dt, nothing, nothing)
+        @test rebuilt.Z === nothing
+    end
+
+    inplace = CorrelatedWienerProcess!(covariance, 0.0, zeros(2); rng = Xoshiro(42))
+    @test_throws DimensionMismatch remake(inplace; W0 = zeros(2, 3))
+    @test_throws DimensionMismatch remake(inplace; Z0 = zeros(2, 3))
+
+    source = CorrelatedWienerProcess(covariance, 0.0, zeros(2); rng = Xoshiro(42))
+    rebuilt = remake(source; W0 = zeros(2, 3), Z0 = zeros(2, 4))
+    calculate_step!(rebuilt, dt, nothing, nothing)
+    @test size(rebuilt.dW) == (2, 3)
+    @test size(rebuilt.dZ) == (2, 4)
+
+    metadata_only = WienerProcess(0.0, zeros(2); covariance, rng = Xoshiro(42))
+    rebuilt = remake(metadata_only; W0 = zeros(3), Z0 = zeros(4))
+    calculate_step!(rebuilt, dt, nothing, nothing)
+    @test size(rebuilt.dW) == (3,)
+    @test size(rebuilt.dZ) == (4,)
+end
