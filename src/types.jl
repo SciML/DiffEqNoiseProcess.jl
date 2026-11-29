@@ -798,7 +798,8 @@ NoiseTransport{iip}(t0,
     rng = Random.default_rng(),
     reset = true,
     reseed = true,
-    noise_prototype = W(nothing, nothing, t0, rv)) where {iip}
+    sample_initial = false,
+    noise_prototype = sample_initial ? nothing : W(nothing, nothing, t0, rv)) where {iip}
 ```
 
 ```julia
@@ -922,14 +923,14 @@ mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType,
             t0, W, RV, rv, Z = nothing;
             rng = Random.default_rng(),
             reset = true, reseed = true,
-            sample_initial_realization = false,
-            noise_prototype = sample_initial_realization ? nothing : W(nothing, nothing, t0, rv),
+            sample_initial = false,
+            noise_prototype = sample_initial ? nothing : W(nothing, nothing, t0, rv),
             noise_prototype_z = nothing
         ) where {iip}
         rng = rng isa Random.TaskLocalRNG ? copy(rng) : rng
-        if sample_initial_realization
+        if sample_initial
             if rv isa AbstractArray
-                rv = recursivecopy(rv)
+                rv = deepcopy(rv)
                 RV(rng, rv)
             else
                 rv = RV(rng)
@@ -941,22 +942,22 @@ mutable struct NoiseTransport{T, N, wType, zType, Tt, T2, T3, TRV, Trv, RNGType,
 
         curt = t0
         dt = t0
-        curW = copy(noise_prototype)
+        curW = recursivecopy(noise_prototype)
         curZ = if Z === nothing
             nothing
-        elseif sample_initial_realization && !iip
-            copy(Z(nothing, nothing, t0, rv))
+        elseif sample_initial && !iip
+            recursivecopy(Z(nothing, nothing, t0, rv))
         else
-            copy(something(noise_prototype_z, noise_prototype))
+            recursivecopy(something(noise_prototype_z, noise_prototype))
         end
-        if sample_initial_realization && iip
+        if sample_initial && iip
             W(curW, nothing, nothing, t0, rv)
             if Z !== nothing
                 Z(curZ, nothing, nothing, t0, rv)
             end
         end
-        dW = copy(curW)
-        dZ = curZ === nothing ? nothing : copy(curZ)
+        dW = recursivecopy(curW)
+        dZ = recursivecopy(curZ)
 
         return new{
             eltype(eltype(noise_prototype)), ndims(noise_prototype) + 1,
@@ -1001,16 +1002,14 @@ function NoiseTransport(
         reseed = true, sample_initial = false, kwargs...
     )
     iip = DiffEqBase.isinplace(W, 5)
-    return NoiseTransport{iip}(
-        t0, W, RV, rv, Z; rng, reset, reseed, kwargs...,
-        sample_initial_realization = sample_initial
-    )
+    return NoiseTransport{iip}(t0, W, RV, rv, Z; rng, reset, reseed, sample_initial, kwargs...)
 end
 
 function NoiseTransport(
         t0, W, RV; rng = Random.default_rng(),
         reset = true, reseed = true, kwargs...
     )
+    haskey(kwargs, :sample_initial) && throw(ArgumentError("sample_initial requires an explicit realization"))
     iip = DiffEqBase.isinplace(W, 5)
     rv = RV(rng)
     Z = nothing

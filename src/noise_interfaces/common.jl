@@ -183,18 +183,18 @@ function DiffEqBase.reinit!(
     end
 
     if isinplace(W)
-        W.curW .= first(W(t0))
-        W.dW .= W.curW
+        W(W.curW, W.curZ, nothing, nothing, t0, W.rv)
+        W.dW .= recursivecopy(W.curW)
         if W.Z !== nothing
-            W.curZ .= last(W(t0))
-            W.dZ .= W.curZ
+            W.dZ .= recursivecopy(W.curZ)
         end
     else
-        W.curW = first(W(t0))
-        W.dW = W.curW
+        curW, curZ = W(t0)
+        W.curW = recursivecopy(curW)
+        W.dW = recursivecopy(W.curW)
         if W.Z !== nothing
-            W.curZ = last(W(t0))
-            W.dZ = W.curZ
+            W.curZ = recursivecopy(curZ)
+            W.dZ = recursivecopy(W.curZ)
         end
     end
 

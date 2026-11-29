@@ -49,6 +49,8 @@ function DiffEqBase.__solve(
     end
     if W.reset
         reinit!(W, dt, t0 = prob.tspan[1])
+    elseif W isa NoiseTransport
+        W.dt = dt
     end
 
     setup_next_step!(W, nothing, nothing)

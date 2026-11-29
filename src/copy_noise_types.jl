@@ -2,6 +2,8 @@ function Base.copy!(Wnew::T, W::T) where {T <: NoiseProcessType}
     for x in filter(!=(:u), fieldnames(typeof(W)))
         if getfield(W, x) isa Random.AbstractRNG
             setfield!(Wnew, x, copy(getfield(W, x)))
+        elseif W isa NoiseTransport && x === :rv && W.rv isa AbstractArray
+            setfield!(Wnew, x, deepcopy(W.rv))
         elseif !ismutable(getfield(W, x))
             setfield!(Wnew, x, getfield(W, x))
         elseif getfield(W, x) isa AbstractNoiseProcess
