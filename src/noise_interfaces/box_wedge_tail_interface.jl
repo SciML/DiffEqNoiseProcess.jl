@@ -3,7 +3,7 @@ function save_noise!(W::BoxWedgeTail)
         push!(W.W, copy(W.curW))
         push!(W.t, copy(W.curt))
         push!(W.A, copy(W.curA))
-        if W.Z != nothing
+        if W.Z !== nothing
             push!(W.Z, copy(W.curZ))
         end
     end
@@ -16,12 +16,12 @@ end
 
     if isinplace(W)
         @.. W.curW += W.dW
-        if W.Z != nothing
+        if W.Z !== nothing
             @.. W.curZ += W.dZ
         end
     else
         W.curW += W.dW
-        if W.Z != nothing
+        if W.Z !== nothing
             W.curZ += W.dZ
         end
     end
@@ -30,7 +30,7 @@ end
         push!(W.W, copy(W.curW))
         push!(W.t, copy(W.curt))
         push!(W.A, copy(W.curA))
-        if W.Z != nothing
+        if W.Z !== nothing
             push!(W.Z, copy(W.curZ))
         end
     end
@@ -51,12 +51,12 @@ end
 @inline function calculate_step!(W::BoxWedgeTail, dt, u, p)
     if isinplace(W)
         sample_distribution(W.dW, W, dt, u, p, W.curt, W.rng)
-        if W.Z != nothing
+        if W.Z !== nothing
             W.dist(W.dZ, W, dt, u, p, W.curt, W.rng)
         end
     else
         W.dW, W.curA = sample_distribution(W, dt, u, p, W.curt, W.rng)
-        if W.Z != nothing
+        if W.Z !== nothing
             W.dZ = W.dist(W, dt, u, p, W.curt, W.rng)
         end
     end
@@ -74,14 +74,14 @@ end
         if isinplace(W)
             sample_distribution(W.dW, W, dt, u, p, t, W.rng)
             W.curW .+= W.dW
-            if W.Z != nothing
+            if W.Z !== nothing
                 W.dist(W.dZ, W, dt, u, p, t, W.rng)
                 W.curZ .+= W.dZ
             end
         else
             W.dW, W.curA = sample_distribution(W, dt, u, p, t, W.rng)
             W.curW += W.dW
-            if W.Z != nothing
+            if W.Z !== nothing
                 W.dZ = W.dist(W, dt, u, p, t, W.rng)
                 W.curZ += W.dZ
             end
@@ -91,7 +91,7 @@ end
             push!(W.t, t)
             push!(W.W, out1)
         end
-        if W.Z != nothing
+        if W.Z !== nothing
             out2 = copy(W.curZ)
             if W.save_everystep
                 push!(W.Z, out2)
@@ -108,7 +108,7 @@ end
             else
                 W.curW = W.W[i]
             end
-            if W.Z != nothing
+            if W.Z !== nothing
                 if isinplace(W)
                     W.curZ .= W.Z[i]
                 else
@@ -120,7 +120,8 @@ end
             end
         else
             W0, Wh = W.W[i - 1], W.W[i]
-            if W.Z != nothing
+            Z0 = Zh = nothing
+            if W.Z !== nothing
                 Z0, Zh = W.Z[i - 1], W.Z[i]
             end
             h = W.t[i] - W.t[i - 1]
@@ -133,7 +134,7 @@ end
                 else
                     @. new_curW += W0
                 end
-                if W.Z != nothing
+                if W.Z !== nothing
                     new_curZ = similar(W.dZ)
                     W.bridge(new_curZ, W, Z0, Zh, q, h, u, p, t, W.rng)
                     if iscontinuous(W)
@@ -154,7 +155,7 @@ end
                 else
                     new_curW += W0
                 end
-                if W.Z != nothing
+                if W.Z !== nothing
                     new_curZ = W.bridge(W, Z0, Zh, q, h, u, p, t, W.rng)
                     if iscontinuous(W)
                         new_curZ += (1 - q) * Z0
@@ -170,7 +171,7 @@ end
                 insert!(W.W, i, new_curW)
                 insert!(W.t, i, t)
             end
-            if W.Z != nothing
+            if W.Z !== nothing
                 W.curZ = new_curZ
                 if W.save_everystep
                     insert!(W.Z, i, new_curZ)
@@ -182,18 +183,18 @@ end
 end
 
 @inline function interpolate!(out1, out2, W::BoxWedgeTail, u, p, t)
-    if sign(W.dt) * t > sign(W.dt) * W.t[end] # Steps past W
+    return if sign(W.dt) * t > sign(W.dt) * W.t[end] # Steps past W
         dt = t - W.t[end]
         sample_distribution(W.dW, W, dt, u, p, t, W.rng)
         out1 .+= W.dW
-        if W.Z != nothing
+        if W.Z !== nothing
             W.dist(W.dZ, W, dt, u, p, t, W.rng)
             out2 .+= W.dZ
         end
         if W.save_everystep
             push!(W.t, t)
             push!(W.W, copy(out1))
-            if W.Z != nothing
+            if W.Z !== nothing
                 push!(W.Z, copy(out2))
             end
         end
@@ -201,19 +202,20 @@ end
         i = searchsortedfirst(W.t, t)
         if t == W.t[i]
             out1 .= W.W[i]
-            if W.Z != nothing
+            if W.Z !== nothing
                 out2 .= W.Z[i]
             end
         else
             W0, Wh = W.W[i - 1], W.W[i]
-            if W.Z != nothing
+            Z0 = Zh = nothing
+            if W.Z !== nothing
                 Z0, Zh = W.Z[i - 1], W.Z[i]
             end
             h = W.t[i] - W.t[i - 1]
             q = (t - W.t[i - 1]) / h
             W.bridge(out1, W, W0, Wh, q, h, u, p, t, W.rng)
             out1 .+= (1 - q) * W0
-            if W.Z != nothing
+            if W.Z !== nothing
                 W.bridge(out2, W, Z0, Zh, q, h, u, p, t, W.rng)
                 out2 .+= (1 - q) * Z0
             end
@@ -222,7 +224,7 @@ end
                 insert!(W.W, i, copy(out1))
                 insert!(W.t, i, t)
             end
-            if W.Z != nothing
+            if W.Z !== nothing
                 W.curZ .= out2
                 if W.save_everystep
                     insert!(W.Z, i, copy(out2))
@@ -232,11 +234,14 @@ end
     end
 end
 
-# joint probability densitity function
+# joint probability density function
 function joint_density_function(r, a, rtol)
-    integral, err = QuadGK.quadgk(x -> r / π * (x / sinh(x)) *
-                                       exp(-r^2 * x / (2 * tanh(x))) * cos(a * x), 0, Inf,
-                                  rtol = rtol)
+    integral,
+        err = QuadGK.quadgk(
+        x -> r / π * (x / sinh(x)) *
+            exp(-r^2 * x / (2 * tanh(x))) * cos(a * x), 0, Inf,
+        rtol = rtol
+    )
     return integral
 end
 
@@ -287,8 +292,10 @@ function generate_boxes1(densf, Δr, Δa, Δz, rM, aM, offset = nothing, scale =
             counter = 0
 
             # check for complete inclusion of box in volume
-            while (z <= densf(r, a) && z <= densf(r + Δr, a) && z <= densf(r, a + Δa) &&
-                   z <= densf(r + Δr, a + Δa))
+            while (
+                    z <= densf(r, a) && z <= densf(r + Δr, a) && z <= densf(r, a + Δa) &&
+                        z <= densf(r + Δr, a + Δa)
+                )
                 counter += one(counter)
                 z += Δz
             end
@@ -300,6 +307,8 @@ function generate_boxes1(densf, Δr, Δa, Δz, rM, aM, offset = nothing, scale =
             end
 
             if offset !== nothing
+                indx1 = (i - 1) * scale + one(scale)
+                indx2 = (j - 1) * scale + one(scale)
                 offset[indx1:(indx1 + (scale - one(scale))), indx2:(indx2 + (scale - one(scale)))] .= z
             end
         end
@@ -307,8 +316,10 @@ function generate_boxes1(densf, Δr, Δa, Δz, rM, aM, offset = nothing, scale =
     return boxes, probability, offset
 end
 
-function generate_boxes2(densf, Δrmin, Δamin, Δzmin, Δrmax, Δamax, Δzmax, rM, aM,
-                         offset = nothing)
+function generate_boxes2(
+        densf, Δrmin, Δamin, Δzmin, Δrmax, Δamax, Δzmax, rM, aM,
+        offset = nothing
+    )
     boxes = Array{typeof(Δrmin), 1}[]
     probability = Vector{typeof(Δrmin)}(undef, 0)
     # start with largest possible size, then subsequently decrease size and fill remaining space
@@ -353,8 +364,10 @@ function generate_boxes3(densf, Δr, Δa, Δz, rM, aM, offset = nothing, scale =
                 z += offset[indx1, indx2]
             end
             # check for complete inclusion of box in volume
-            while (z <= densf(r, a) && z <= densf(r + Δr, a) && z <= densf(r, a + Δa) &&
-                   z <= densf(r + Δr, a + Δa))
+            while (
+                    z <= densf(r, a) && z <= densf(r + Δr, a) && z <= densf(r, a + Δa) &&
+                        z <= densf(r + Δr, a + Δa)
+                )
                 # store position of top corner of box and width
                 push!(boxes, [r, a, Δr, Δa])
                 # probability = 2*Δr*Δa*Δz for all small boxes, push!(probability, 1)
@@ -364,6 +377,8 @@ function generate_boxes3(densf, Δr, Δa, Δz, rM, aM, offset = nothing, scale =
             end
             z -= Δz
             if offset !== nothing
+                indx1 = (i - 1) * scale + one(scale)
+                indx2 = (j - 1) * scale + one(scale)
                 offset[indx1:(indx1 + (scale - one(scale))), indx2:(indx2 + (scale - one(scale)))] .= z
             end
         end
@@ -383,8 +398,12 @@ function sample_box(W::BoxWedgeTail, Boxes::AbstractBoxGeneration)
     indx = rand(W.rng, Boxes.dist)
     # boxes store r, a, Δr, Δa
     ri, ai, Δr, Δa = Boxes.boxes[indx]
-    DU = Distributions.product_distribution(Distributions.Uniform.([ri, ai],
-                                                                   [ri + Δr, ai + Δa]))
+    DU = Distributions.product_distribution(
+        Distributions.Uniform.(
+            [ri, ai],
+            [ri + Δr, ai + Δa]
+        )
+    )
 
     r, a = rand(W.rng, DU)
     return r, a
@@ -403,19 +422,23 @@ function linear_interpolation_wedges(fij, fij2, fij3, fij4, r, a, ri, ai, Δr, �
     t = (r - ri) / Δr
     u = (a - ai) / Δa
     return (one(t) - t) * (one(u) - u) * fij + t * (one(u) - u) * fij2 +
-           (one(t) - t) * u * fij3 + t * u * fij4
+        (one(t) - t) * u * fij3 + t * u * fij4
 end
 
-function contrained_optimization_problem(densf, fij, fij2, fij3, fij4, ri, ai, Δr, Δa)
-    function difference(x)
-        densf(x[1], x[2]) -
-        linear_interpolation_wedges(fij, fij2, fij3, fij4, x[1], x[2], ri, ai, Δr, Δa)
+# Stub for Optim-based constrained optimization (implemented in extension)
+function constrained_optimization_problem end
+
+# Error hint for when Optim extension is not loaded
+function __init__()
+    if isdefined(Base.Experimental, :register_error_hint)
+        Base.Experimental.register_error_hint(MethodError) do io, exc, argtypes, kwargs
+            if exc.f === constrained_optimization_problem
+                print(io, "\nUsing BoxWedgeTail with `sqeezing=true` requires Optim.jl. ")
+                print(io, "Please load Optim with `using Optim` before using this feature.")
+            end
+        end
     end
-    ϵijmax = Optim.optimize(x -> -difference(x), [ri, ai], [ri + Δr, ai + Δa],
-                            [ri + Δr / 2, ai + Δa / 2], Optim.Fminbox(Optim.NelderMead()))
-    ϵijmin = Optim.optimize(x -> difference(x), [ri, ai], [ri + Δr, ai + Δa],
-                            [ri + Δr / 2, ai + Δa / 2], Optim.Fminbox(Optim.NelderMead()))
-    return ϵijmin.minimum, ϵijmax.minimum
+    return nothing
 end
 
 function generate_wedges(densf, Δr, Δa, Δz, rM, aM, offset, sqeezing)
@@ -438,8 +461,11 @@ function generate_wedges(densf, Δr, Δa, Δz, rM, aM, offset, sqeezing)
 
             # store position of top corner of box and width
             if sqeezing
-                ϵijmin, ϵijmax = contrained_optimization_problem(densf, fij, fij2, fij3,
-                                                                 fij4, r, a, Δr, Δa)
+                ϵijmin,
+                    ϵijmax = constrained_optimization_problem(
+                    densf, fij, fij2, fij3,
+                    fij4, r, a, Δr, Δa
+                )
                 push!(boxes, [f̃ij, hij, abs(ϵijmin), abs(ϵijmax), r, a])
                 # store PDF values
                 push!(f, [fij, fij2, fij3, fij4])
@@ -459,18 +485,24 @@ function sample_wedge(W::BoxWedgeTail, wedges::Wedges)
     indx = rand(W.rng, wedges.dist)
     # wedges store f̃ij, hij, ϵijmin, ϵijmax, r, a, Δr
     f̃ij, hij, ϵijmin, ϵijmax, ri, ai = wedges.boxes[indx]
-    DU = Distributions.product_distribution(Distributions.Uniform.([ri, ai, hij],
-                                                                   [
-                                                                       ri + W.Δr,
-                                                                       ai + W.Δa,
-                                                                       f̃ij,
-                                                                   ]))
+    DU = Distributions.product_distribution(
+        Distributions.Uniform.(
+            [ri, ai, hij],
+            [
+                ri + W.Δr,
+                ai + W.Δa,
+                f̃ij,
+            ]
+        )
+    )
     if W.sqeezing
         fij, fij2, fij3, fij4 = wedges.fvalues[indx]
         while true
             r, a, z = rand(W.rng, DU)
-            flin = linear_interpolation_wedges(fij, fij2, fij3, fij4, r, a, ri, ai, W.Δr,
-                                               W.Δa)
+            flin = linear_interpolation_wedges(
+                fij, fij2, fij3, fij4, r, a, ri, ai, W.Δr,
+                W.Δa
+            )
             if z > flin + ϵijmax
                 continue
             elseif z < flin - ϵijmin
@@ -502,15 +534,17 @@ struct Tail1{pType, distType, pdfType, cType} <: AbstractTail
     function Tail1(rM, aM)
         p = convert(typeof(rM), 0.0002982405821953734)
         candpdf = (r, a) -> exp(-r^2 / 2)
-        dist1 = Distributions.truncated(Distributions.Normal(zero(rM), one(rM)), rM,
-                                        12 * one(rM))
+        dist1 = Distributions.truncated(
+            Distributions.Normal(zero(rM), one(rM)), rM,
+            12 * one(rM)
+        )
         dist2 = Distributions.Uniform(zero(aM), aM)
 
-        dist = Distributions.Product([dist1, dist2])
+        dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 2.3)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -526,18 +560,22 @@ struct Tail2{pType, distType, pdfType, cType, boundsType} <: AbstractTail
         p = convert(typeof(rM), 3.648002197730662e-5)
         candpdf = (r, a) -> 3 // 2 * exp(-r^2 / 2 - 3 * a^2 / (2 * r^2))
         # store only distribution of r, when sampling re-create distribution for a|r
-        dist = Distributions.truncated(Distributions.Normal(zero(rM), one(rM)), rM,
-                                       8 * one(rM))
+        dist = Distributions.truncated(
+            Distributions.Normal(zero(rM), one(rM)), rM,
+            8 * one(rM)
+        )
 
         c = convert(typeof(rM), 2.0)
 
         alower = aM
         aupper = 2 * aM
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c), typeof(alower)}(p, dist,
-                                                                                 candpdf, c,
-                                                                                 alower,
-                                                                                 aupper)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c), typeof(alower)}(
+            p, dist,
+            candpdf, c,
+            alower,
+            aupper
+        )
     end
 end
 
@@ -551,15 +589,21 @@ struct Tail3{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 0.0018026889941638695)
         candpdf = (r, a) -> exp(convert(typeof(rM), -pi / 2) * a)
         dist1 = Distributions.Uniform(2 * one(rM), rM)
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          2 / pi)), aM,
-                                        8 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    2 / pi
+                )
+            ), aM,
+            8 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 2.6)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -573,15 +617,21 @@ struct Tail4{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 1.6145323459108908e-6)
         candpdf = (r, a) -> 15 * r * exp(convert(typeof(rM), -pi) * a)
         dist1 = Distributions.TriangularDist(zero(rM), one(rM) / 2, one(rM) / 2)
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          1 / pi)), aM,
-                                        6 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    1 / pi
+                )
+            ), aM,
+            6 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 2.6)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -595,15 +645,21 @@ struct Tail5{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 1.9637270929071978e-5)
         candpdf = (r, a) -> 15 * r * exp(convert(typeof(rM), -2.8) * a)
         dist1 = Distributions.TriangularDist(one(rM) / 2, one(rM), one(rM))
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          1 / 2.8)), aM,
-                                        6 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    1 / 2.8
+                )
+            ), aM,
+            6 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 2.8)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -617,15 +673,21 @@ struct Tail6{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 0.00012022274714710923)
         candpdf = (r, a) -> 25 * r * exp(convert(typeof(rM), -2.6) * a)
         dist1 = Distributions.TriangularDist(one(rM), 3 / 2 * one(rM), 3 / 2 * one(rM))
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          1 / 2.6)), aM,
-                                        6 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    1 / 2.6
+                )
+            ), aM,
+            6 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 3.0)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -639,15 +701,21 @@ struct Tail7{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 0.00038595770876898326)
         candpdf = (r, a) -> 25 * r * exp(convert(typeof(rM), -2.4) * a)
         dist1 = Distributions.TriangularDist(3 / 2 * one(rM), 2 * one(rM), 2 * one(rM))
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          1 / 2.4)), aM,
-                                        6 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    1 / 2.4
+                )
+            ), aM,
+            6 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 3.2)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -661,15 +729,21 @@ struct Tail8{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 6.566973361922312e-6)
         candpdf = (r, a) -> 40 * r * exp(convert(typeof(rM), -2.4) * a)
         dist1 = Distributions.TriangularDist(one(rM), 2 * one(rM), 2 * one(rM))
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          1 / 2.4)),
-                                        6 * one(aM), 8 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    1 / 2.4
+                )
+            ),
+            6 * one(aM), 8 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 4.2)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
@@ -683,21 +757,29 @@ struct Tail9{pType, distType, pdfType, cType} <: AbstractTail
         p = convert(typeof(rM), 4.149989421681627e-6)
         candpdf = (r, a) -> 7 // 10 * exp(convert(typeof(rM), -pi / 2) * a)
         dist1 = Distributions.Uniform(2 * one(rM), 5 * one(rM))
-        dist2 = Distributions.truncated(Distributions.Exponential(convert(typeof(rM),
-                                                                          2 / pi)),
-                                        8 * one(aM), 10 * one(aM))
+        dist2 = Distributions.truncated(
+            Distributions.Exponential(
+                convert(
+                    typeof(rM),
+                    2 / pi
+                )
+            ),
+            8 * one(aM), 10 * one(aM)
+        )
 
         dist = Distributions.product_distribution([dist1, dist2])
 
         c = convert(typeof(rM), 2.4)
 
-        new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
+        return new{typeof(p), typeof(dist), typeof(candpdf), typeof(c)}(p, dist, candpdf, c)
     end
 end
 
-struct TailApproxs{T1 <: Tail1, T2 <: Tail2, T3 <: Tail3, T4 <: Tail4, T5 <: Tail5,
-                   T6 <: Tail6,
-                   T7 <: Tail7, T8 <: Tail8, T9 <: Tail9, distType}
+struct TailApproxs{
+        T1 <: Tail1, T2 <: Tail2, T3 <: Tail3, T4 <: Tail4, T5 <: Tail5,
+        T6 <: Tail6,
+        T7 <: Tail7, T8 <: Tail8, T9 <: Tail9, distType,
+    }
     tail1::T1
     tail2::T2
     tail3::T3
@@ -734,17 +816,21 @@ struct TailApproxs{T1 <: Tail1, T2 <: Tail2, T3 <: Tail3, T4 <: Tail4, T5 <: Tai
 
         dist = Distributions.Categorical(probability / sum(probability))
 
-        new{typeof(tail1), typeof(tail2), typeof(tail3), typeof(tail4), typeof(tail5),
-            typeof(tail6), typeof(tail7), typeof(tail8), typeof(tail9), typeof(dist)}(tail1,
-                                                                                      tail2,
-                                                                                      tail3,
-                                                                                      tail4,
-                                                                                      tail5,
-                                                                                      tail6,
-                                                                                      tail7,
-                                                                                      tail8,
-                                                                                      tail9,
-                                                                                      dist)
+        return new{
+            typeof(tail1), typeof(tail2), typeof(tail3), typeof(tail4), typeof(tail5),
+            typeof(tail6), typeof(tail7), typeof(tail8), typeof(tail9), typeof(dist),
+        }(
+            tail1,
+            tail2,
+            tail3,
+            tail4,
+            tail5,
+            tail6,
+            tail7,
+            tail8,
+            tail9,
+            dist
+        )
     end
 end
 
@@ -772,7 +858,7 @@ function sample_tail(W::BoxWedgeTail, tails::TailApproxs)
         T = tails.tail9
     end
 
-    r, a = sample_tail(W.rng, W.jpdf, T)
+    return r, a = sample_tail(W.rng, W.jpdf, T)
 end
 
 function sample_tail(rng, densf, T::Tail2)
@@ -785,8 +871,10 @@ function sample_tail(rng, densf, T::Tail2)
         # draw first the r value
         r = rand(rng, T.dist)
         # generate a from the conditional distribution
-        dista = Distributions.truncated(Distributions.Normal(zero(r), sqrt(r / 3)),
-                                        T.alower, T.aupper)
+        dista = Distributions.truncated(
+            Distributions.Normal(zero(r), sqrt(r / 3)),
+            T.alower, T.aupper
+        )
         a = rand(rng, dista)
         if U <= densf(r, a) / (T.cvalue * T.candpdf(r, a))
             break

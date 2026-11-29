@@ -9,7 +9,7 @@
     trange = (tstart, tend)
 
     Random.seed!(seed)
-    W = WienerProcess(0.0, 0.0, 0.0)
+    W = WienerProcess(0.0, 0.0, 0.0; reseed = false)
     prob = NoiseProblem(W, trange)
     sol = solve(prob, dt = dt)
 
@@ -26,7 +26,7 @@
     @test _sol == sol
 
     Random.seed!(seed)
-    W2 = WienerProcess!(0.0, [0.0], [0.0])
+    W2 = WienerProcess!(0.0, [0.0], [0.0]; reseed = false)
     prob2 = NoiseProblem(W2, trange)
     sol2 = solve(prob2, dt = dt)
 
@@ -37,7 +37,7 @@
     end
 
     @test length(sol2.W) == length(tarray)
-    @test minimum(_sol .== sol2)
+    @test all(_sol.W[i] == sol2.W[i][1] for i in eachindex(_sol.W))
 
     W3 = NoiseGrid(reverse(_sol.t), reverse(_sol.W))
     prob3 = NoiseProblem(W3, reverse(trange))
@@ -47,7 +47,9 @@
 
     W4 = NoiseWrapper(_sol, reverse = true)
     for i in 1:1:length(tarray)
-        t = tarray[end - i + 1]
+        # Query the actually saved times: the accumulated tarray drifts past
+        # tspan[2] while the solve snaps its final time onto tspan[2] exactly.
+        t = _sol.t[end - i + 1]
         tmp = DiffEqNoiseProcess.interpolate!(W4, nothing, nothing, t)
         @test _sol.W[end - i + 1] ≈ tmp[1]
         @test _sol.Z[end - i + 1] ≈ tmp[2]

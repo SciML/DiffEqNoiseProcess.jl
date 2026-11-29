@@ -2,7 +2,7 @@ function save_noise!(W::NoiseWrapper)
 end
 
 function interpolate!(W::NoiseWrapper, u, p, t; reverse = false)
-    if reverse
+    return if reverse
         interpolate!(W, u, p, t, reverse = reverse)
     else
         W.source(u, p, t)
@@ -10,7 +10,7 @@ function interpolate!(W::NoiseWrapper, u, p, t; reverse = false)
 end
 
 function interpolate!(out1, out2, W::NoiseWrapper, u, p, t; reverse = false)
-    if reverse
+    return if reverse
         interpolate!(out1, out2, W.source, u, p, t, reverse = reverse)
     else
         W.source(out1, out2, u, p, t)
@@ -21,13 +21,13 @@ function calculate_step!(W::NoiseWrapper, dt, u, p)
     if isinplace(W)
         W(W.dW, W.dZ, u, p, W.curt + dt)
         W.dW .-= W.curW
-        if W.Z != nothing
+        if W.Z !== nothing
             W.dZ .-= W.curZ
         end
     else
         new_W, new_Z = W(u, p, W.curt + dt)
         W.dW = new_W - W.curW
-        if W.Z != nothing
+        if W.Z !== nothing
             W.dZ = new_Z - W.curZ
         end
     end
@@ -44,7 +44,7 @@ function accept_step!(W::NoiseWrapper, dt, u, p, setup_next = true)
     W.curt += W.dt
     push!(W.W, copy(W.curW))
     push!(W.t, copy(W.curt))
-    if W.Z != nothing
+    if W.Z !== nothing
         if isinplace(W)
             W.curZ .+= W.dZ
         else
