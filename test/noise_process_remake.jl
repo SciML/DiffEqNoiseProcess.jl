@@ -520,6 +520,24 @@ end
         end
     end
 
+    @testset "Step immediately after BigFloat growth" begin
+        bridge = BrownianBridge!(
+            0.0, 1.0, BigFloat[0], BigFloat[3], BigFloat[0], BigFloat[4]; rng = Xoshiro(42)
+        )
+        for buffer in (
+                first(bridge.W), bridge.curW, bridge.dW, bridge.dWtilde, bridge.dWtmp,
+                first(bridge.Z), bridge.curZ, bridge.dZ, bridge.dZtilde, bridge.dZtmp,
+            )
+            push!(buffer, BigFloat(6))
+        end
+        DiffEqNoiseProcess.resize_stack!(bridge, 2)
+        bridge.dt = 1.0
+        setup_next_step!(bridge, nothing, nothing)
+        accept_step!(bridge, 1.0, nothing, nothing, false)
+        @test bridge.curW == BigFloat[3, 6]
+        @test bridge.curZ == BigFloat[4, 6]
+    end
+
     @testset "Replace an incompatible active slot" begin
         bridge = BrownianBridge!(
             0.0, 1.0, zeros(2), [1.0, 2.0], zeros(2), [3.0, 4.0]; rng = Xoshiro(42)
@@ -683,6 +701,30 @@ end
         @test randn(copy(shared)) == randn(Xoshiro(42))
     end
     @test_throws "captured by the noise process" remake(source; rng = MersenneTwister(42))
+end
+
+@testset "Remake preserves a process self-reference" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    link = Ref{Any}()
+    dist = (dW, W, dt, u, p, t, rng) -> link[].curW
+    source = NoiseProcess{false}(0.0, 1.0, nothing, dist, nothing; rng = Xoshiro(42), cache = (; link))
+    link[] = source
+
+    dt = 0.25
+    for (process, t0) in ((remake(source), 0.0), (remake(source; t0 = 2.0), 2.0))
+        @test process.cache.link[] === process
+        for _ in 1:2
+            calculate_step!(process, dt, nothing, nothing)
+            accept_step!(process, dt, nothing, nothing, false)
+        end
+        @test process.W == [1.0, 2.0, 4.0]
+        @test process.curt == t0 + 2dt
+        @test link[] === source
+        @test (source.curt, source.curW, source.W) == (0.0, 1.0, [1.0])
+    end
+    @test_throws ArgumentError("cannot change the NoiseProcess type when its state captures the source process") remake(source; t0 = 2.0f0)
 end
 
 @testset "Fractional Poisson rates with integer counts" begin
