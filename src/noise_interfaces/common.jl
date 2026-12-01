@@ -25,12 +25,9 @@ function DiffEqBase.reinit!(
             checkpoint = W.reinitS₁.data[index]
             if !isinplace(W)
                 push!(W.S₁, checkpoint)
-            elseif index <= length(W.S₁.data) &&
-                    W.S₁.data[index][2] !== checkpoint[2] &&
-                    (checkpoint[3] === nothing || W.S₁.data[index][3] !== checkpoint[3])
+            elseif index <= length(W.S₁.data) && can_reuse_bridge_slot(W.S₁.data[index], checkpoint)
                 ResettableStacks.copyat_or_push!(W.S₁, checkpoint)
             else
-                # Allocate a private slot if the stack has none or it aliases the checkpoint.
                 push!(W.S₁, deepcopy(checkpoint))
             end
         end
@@ -65,6 +62,16 @@ function DiffEqBase.reinit!(
     setup_next && setup_next_step!(W, nothing, nothing)
 
     return nothing
+end
+
+function can_reuse_bridge_slot(active, checkpoint)
+    _, active_W, active_Z = active
+    _, checkpoint_W, checkpoint_Z = checkpoint
+    return active_W !== checkpoint_W && axes(active_W) == axes(checkpoint_W) &&
+        (
+        checkpoint_Z === nothing ||
+            (active_Z !== checkpoint_Z && axes(active_Z) == axes(checkpoint_Z))
+    )
 end
 
 function DiffEqBase.reinit!(
@@ -283,13 +290,11 @@ Distributions and callbacks are deep-copied and must support `deepcopy`.
 
 A conditioned process can restart at its original initial values. Construct a
 new bridge to change those values. Ornstein–Uhlenbeck and geometric Brownian
-remakes preserve an existing auxiliary initial value with its original primary
-value. New or changed auxiliary initial values must match `W0` because their
-auxiliary increments use the primary state. A compound
-Poisson remake can resize the rate buffer of an in-place process that recomputes
-its rates. The rate callback must support the new buffer. Other compound Poisson
-remakes keep the rate buffer's axes, and any auxiliary prototype must match the
-primary prototype.
+remakes reject the `Z0` keyword because auxiliary increments use the primary
+state. A compound Poisson remake can resize the rate buffer of an in-place
+process that recomputes its rates. The rate callback must support the new buffer.
+Other compound Poisson remakes keep the rate buffer's axes, and any auxiliary
+prototype must match the primary prototype.
 
 Omitting `rng` or supplying the source's RNG copies its state. A distinct
 supplied RNG is retained by reference, so remakes given the same instance share
@@ -308,16 +313,13 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
     if any(key -> haskey(kwargs, key), initial_keys)
         original = (first(np.t), first(np.W), np.Z === nothing ? nothing : first(np.Z))
         initial = map((key, value) -> get(kwargs, key, value), initial_keys, original)
+        check_remake_auxiliary_override(np.dist, kwargs, initial, original)
         conditioned = !isempty(np.reinitS₁)
         if conditioned && (typeof(initial) !== typeof(original) || !isequal(initial, original))
             throw(ArgumentError("cannot change the initial conditions of a conditioned NoiseProcess; construct a new bridge instead"))
         end
 
         W0, Z0 = initial[2], initial[3]
-        if np.dist isa Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!, GeometricBrownianMotion, GeometricBrownianMotion!} &&
-                Z0 !== nothing && !isequal(W0, Z0) && !isequal((W0, Z0), (original[2], original[3]))
-            throw(ArgumentError("an Ornstein–Uhlenbeck or geometric Brownian remake cannot introduce initial values with Z0 different from W0 because auxiliary increments use the primary state"))
-        end
         if isinplace(np)
             for (name, prototype) in ((:W0, W0), (:Z0, Z0))
                 if prototype isa Union{Number, SArray, AbstractRange}
@@ -329,7 +331,7 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
 
         # Preserve aliases between the distribution, bridge, and cache.
         dist, bridge, covariance, rswm, cache =
-            deepcopy((np.dist, np.bridge, np.covariance, np.rswm, np.cache))
+            deepcopy_remake_state((np.dist, np.bridge, np.covariance, np.rswm, np.cache), np.rng, rng)
         if dist isa CompoundPoissonProcess! && dist.computerates && axes(dist.currate) != axes(W0)
             rates = copyto!(similar(W0, eltype(dist.currate), axes(W0)), W0)
             rebuilt = CompoundPoissonProcess!{typeof(dist.rate), typeof(rates)}(dist.rate, rates, true)
@@ -360,9 +362,39 @@ function clone_noise_process(
         rng
     ) where {T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C}
     names = fieldnames(typeof(np))
-    state = deepcopy(map(name -> name === :rng ? nothing : getfield(np, name), names))
+    state = map(name -> name === :rng ? nothing : getfield(np, name), names)
+    state = deepcopy_remake_state(state, np.rng, rng)
     fields = map((name, value) -> name === :rng ? rng : value, names, state)
     return NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C, typeof(rng)}(fields...)
+end
+
+function deepcopy_remake_state(state, source_rng, rng)
+    # Map captured references to the same RNG selected for the remade process.
+    copies = IdDict{Any, Any}(source_rng => rng)
+    try
+        return Base.deepcopy_internal(state, copies)
+    catch err
+        if err isa TypeError && err.expected === typeof(source_rng) && err.got === rng
+            throw(ArgumentError("cannot change the RNG type when the source RNG is captured by the noise process"))
+        end
+        rethrow()
+    end
+end
+
+check_remake_auxiliary_override(dist, kwargs, initial, original) = nothing
+
+function check_remake_auxiliary_override(
+        ::Union{OrnsteinUhlenbeck, OrnsteinUhlenbeck!, GeometricBrownianMotion, GeometricBrownianMotion!},
+        kwargs, initial, original
+    )
+    if haskey(kwargs, :Z0)
+        throw(ArgumentError("cannot override Z0 for Ornstein–Uhlenbeck or geometric Brownian noise because auxiliary increments use the primary state"))
+    end
+    _, W0, Z0 = initial
+    if Z0 !== nothing && !isequal(W0, Z0) && !isequal(W0, original[2])
+        throw(ArgumentError("an Ornstein–Uhlenbeck or geometric Brownian remake cannot introduce initial values with Z0 different from W0 because auxiliary increments use the primary state"))
+    end
+    return nothing
 end
 
 check_remake_prototypes(dist, W0, Z0) = nothing
