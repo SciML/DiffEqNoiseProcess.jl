@@ -114,3 +114,56 @@ using Random, Test
     @test fd_h ≈ fd_h2 rtol = 1.0e-5
     @test wide_adjoint ≈ fd_h2 rtol = 1.0e-4
 end
+
+unitvecs(n) = [Float64.(1:n .== i) for i in 1:n]
+@testset "ReverseDiff noise draws are tape-free constants" begin
+    function seeded_dW(p)
+        W = WienerProcess!(0.0, p .* 0.0; rng = Xoshiro(1))
+        calculate_step!(W, 0.25, nothing, nothing)
+        return W
+    end
+    plain_dW = seeded_dW(zeros(4)).dW
+    p4 = [1.0, 2.0, 3.0, 4.0]
+    @test ReverseDiff.gradient(p -> sum(seeded_dW(p).dW .* p), p4) == plain_dW
+    @test ReverseDiff.gradient(p -> sum(p .* seeded_dW(p).dW), p4) == plain_dW
+
+    function bridge_sum(w0)
+        W = WienerProcess!(0.0, w0; rng = Xoshiro(1))
+        W.dt = 0.2
+        setup_next_step!(W, nothing, nothing)
+        accept_step!(W, 0.2, nothing, nothing)
+        return sum(first(W(0.05)))
+    end
+    @test ReverseDiff.gradient(bridge_sum, [1.0, 2.0]) == [1.0, 1.0]
+
+    function ou_loss(θ)
+        W = OrnsteinUhlenbeckProcess!(θ[1], θ[2], θ[3], 0.0, θ[4:5]; rng = Xoshiro(777))
+        calculate_step!(W, 0.25, nothing, nothing)
+        accept_step!(W, 0.25, nothing, nothing)
+        return sum(abs2, W.curW) / 2
+    end
+    θ = [1.5, 0.5, 0.4, 1.0, 2.0]
+    ou_fd(h) = [(ou_loss(θ + h * e) - ou_loss(θ - h * e)) / (2h) for e in unitvecs(5)]
+    @test ou_fd(1.0e-5) ≈ ou_fd(0.5e-5) rtol = 1.0e-6
+    @test ReverseDiff.gradient(ou_loss, θ) ≈ ou_fd(0.5e-5) rtol = 1.0e-6
+
+    sde_f!(du, u, p, t) = (@. du = p[1] * u - 0.1 * u^2; nothing)
+    sde_g!(du, u, p, t) = (@. du = p[2] * sin(u) + 0.2; nothing)
+    sde_u0 = collect(range(0.5, 1.5; length = 16))
+    sde_p = [0.4, 0.25]
+    sde_prob = SDEProblem(sde_f!, sde_g!, sde_u0, (0.0, 0.4), sde_p)
+    sde_loss(p; sensealg = nothing) = sum(
+        abs2, Array(
+            solve(
+                sde_prob, SRIW1(); adaptive = false, dt = 0.02, p,
+                saveat = 0.0:0.1:0.4, seed = UInt64(4242), sensealg
+            )
+        )
+    ) / 2
+    sde_adjoint = Zygote.gradient(
+        p -> sde_loss(p; sensealg = ReverseDiffAdjoint()), sde_p
+    )[1]
+    sde_fd(h) = [(sde_loss(sde_p + h * e) - sde_loss(sde_p - h * e)) / (2h) for e in unitvecs(2)]
+    @test sde_fd(1.0e-5) ≈ sde_fd(0.5e-5) rtol = 1.0e-6
+    @test sde_adjoint ≈ sde_fd(0.5e-5) rtol = 1.0e-6
+end
