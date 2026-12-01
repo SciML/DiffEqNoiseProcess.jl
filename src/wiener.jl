@@ -14,6 +14,17 @@ A random number of type T from the standard normal distribution
 @inline wiener_randn(rng::AbstractRNG, ::Type{T}) where {T} = randn(rng, T)
 
 """
+    wiener_randn(rng::AbstractRNG, ::Type{T}) where {T <: Number}
+
+Generate a unitless standard normal random number for a scalar type. When `T` has
+units (for example a `Unitful.Quantity`), the caller scales the result by `sqrt(dt)`,
+which carries the units of the noise increment.
+"""
+@inline function wiener_randn(rng::AbstractRNG, ::Type{T}) where {T <: Number}
+    return randn(rng, typeof(one(T)))
+end
+
+"""
     wiener_randn(rng::AbstractRNG, proto::AbstractArray{T}) where {T <: Number}
 
 Generate an array of random numbers from the standard normal distribution, matching the size of the prototype array.

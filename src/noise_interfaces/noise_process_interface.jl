@@ -233,8 +233,10 @@ and VBT implementations may prepare a value directly.
             end
         end #end while empty
         # This is a control variable so do not diff through it
-        dtleft = DiffEqBase.ODE_DEFAULT_NORM(W.dt - dttmp, W.curt)
-        if dtleft > W.rswm.discard_length #Stack emptied
+        dtleft_value = DiffEqBase.ODE_DEFAULT_NORM(W.dt - dttmp, W.curt)
+        if dtleft_value > W.rswm.discard_length #Stack emptied
+            # Restore the time unit that the norm strips, so dtleft has the type of W.curt
+            dtleft = dtleft_value * oneunit(W.curt)
             if isinplace(W)
                 W.dist(W.dWtilde, W, dtleft, u, p, W.curt, W.rng)
                 if W.Z !== nothing
