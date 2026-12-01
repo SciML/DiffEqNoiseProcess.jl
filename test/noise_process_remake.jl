@@ -483,6 +483,61 @@ end
     end
 end
 
+@testset "Bridge restart after resizing" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: reinit!, remake
+
+    for (old_length, new_length, expected_W, expected_Z) in (
+            (3, 2, [1.0, 2.0], [2.0, 4.0]),
+            (1, 2, [1.0, 6.0], [2.0, 6.0]),
+        )
+        @testset "$old_length to $new_length components" begin
+            endpoint = collect(1.0:old_length)
+            bridge = BrownianBridge!(
+                0.0, 1.0, zeros(old_length), copy(endpoint),
+                zeros(old_length), 2 .* endpoint; rng = Xoshiro(42)
+            )
+            for buffer in (
+                    first(bridge.W), bridge.curW, bridge.dW, bridge.dWtilde, bridge.dWtmp,
+                    first(bridge.Z), bridge.curZ, bridge.dZ, bridge.dZtilde, bridge.dZtmp,
+                )
+                resize!(buffer, new_length)
+                if old_length < new_length
+                    buffer[new_length] = 6.0
+                end
+            end
+            DiffEqNoiseProcess.resize_stack!(bridge, new_length)
+            checkpoint = only(bridge.reinitS₁.data)
+            @test size(checkpoint[2]) == size(checkpoint[3]) == (new_length,)
+            for process in (bridge, remake(bridge), remake(bridge; t0 = 0.0))
+                @testset "Restart" begin
+                    reinit!(process, 1.0; setup_next = true)
+                    accept_step!(process, 1.0, nothing, nothing, false)
+                    @test process.curW == expected_W
+                    @test process.curZ == expected_Z
+                end
+            end
+        end
+    end
+
+    @testset "Replace an incompatible active slot" begin
+        bridge = BrownianBridge!(
+            0.0, 1.0, zeros(2), [1.0, 2.0], zeros(2), [3.0, 4.0]; rng = Xoshiro(42)
+        )
+        for (component, len) in ((2, 1), (3, 3))
+            @testset "Slot component $component" begin
+                process = remake(bridge)
+                mismatched = resize!(only(process.S₁.data)[component], len)
+                reinit!(process, 1.0; setup_next = true)
+                @test only(process.S₁.data)[component] !== mismatched
+                accept_step!(process, 1.0, nothing, nothing, false)
+                @test process.curW == [1.0, 2.0]
+                @test process.curZ == [3.0, 4.0]
+            end
+        end
+    end
+end
+
 @testset "Distribution prototype checks" begin
     using DiffEqNoiseProcess, Test
     using SciMLBase: remake
@@ -502,9 +557,9 @@ end
         )
         @test_throws ArgumentError remake(source; W0 = ones(3))
         @test_throws ArgumentError remake(source; Z0 = ones(3))
-        rebuilt = remake(source; W0 = ones(3), Z0 = ones(3))
+        rebuilt = remake(source; t0 = 2.0, W0 = ones(2))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
-        @test size(rebuilt.dW) == size(rebuilt.dZ) == (3,)
+        @test size(rebuilt.dW) == size(rebuilt.dZ) == (2,)
         @test_throws ArgumentError remake(source; W0 = ones(1), Z0 = ones(3))
     end
 
@@ -519,10 +574,11 @@ end
             OrnsteinUhlenbeckProcess(0.4, ones(2), 0.3, 0.0, ones(2)),
             OrnsteinUhlenbeckProcess!(0.4, ones(2), 0.3, 0.0, ones(2)),
         )
-        @test_throws DimensionMismatch remake(source; W0 = ones(3), Z0 = ones(3))
-        rebuilt = remake(source; W0 = fill(2.0, 2), Z0 = fill(2.0, 2))
+        @test_throws DimensionMismatch remake(source; W0 = ones(3))
+        rebuilt = remake(source; W0 = fill(2.0, 2))
         calculate_step!(rebuilt, 0.25, nothing, nothing)
-        @test size(rebuilt.dW) == size(rebuilt.dZ) == (2,)
+        @test size(rebuilt.dW) == (2,)
+        @test rebuilt.dZ === nothing
     end
 end
 
@@ -543,16 +599,21 @@ end
             equal = constructor(parameters..., 0.0, W0, copy(W0); rng = Xoshiro(42))
             for (source, overrides) in (
                     (primary_only, (; Z0 = different)),
+                    (primary_only, (; Z0 = copy(W0))),
+                    (primary_only, (; Z0 = nothing)),
                     (equal, (; Z0 = different)),
+                    (equal, (; Z0 = copy(W0))),
+                    (equal, (; Z0 = nothing)),
+                    (equal, (; W0 = different, Z0 = copy(different))),
                     (equal, (; W0 = different)),
                     (equal, (; W0 = different, Z0 = copy(W0))),
                 )
                 @test_throws "auxiliary increments use the primary state" remake(source; overrides...)
             end
             for r in (
-                    remake(primary_only; Z0 = copy(W0)),
-                    remake(equal; W0 = different, Z0 = copy(different)),
-                    remake(equal; Z0 = copy(W0)),
+                    remake(equal),
+                    remake(equal; t0 = 2.0),
+                    remake(equal; W0 = copy(W0)),
                 )
                 expected = growth .* r.curW
                 calculate_step!(r, dt, nothing, nothing)
@@ -564,15 +625,64 @@ end
             legacy = constructor(parameters..., 0.0, W0, different; rng = Xoshiro(42))
             for r in (
                     remake(legacy), remake(legacy; t0 = 2.0),
-                    remake(legacy; W0 = copy(W0)), remake(legacy; Z0 = copy(different)),
+                    remake(legacy; W0 = copy(W0)),
                     remake(legacy; rng = Xoshiro(43)),
                 )
                 @test r.curW == W0
                 @test r.curZ == different
             end
-            @test remake(legacy; W0 = different, Z0 = nothing).curZ === nothing
+            @test_throws "auxiliary increments use the primary state" remake(legacy; Z0 = copy(different))
+            @test_throws "auxiliary increments use the primary state" remake(legacy; W0 = different, Z0 = nothing)
         end
     end
+end
+
+@testset "Two seeded OU transitions" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    dt = 0.25
+    for (constructor, W0, W1) in (
+            (OrnsteinUhlenbeckProcess, 1.0, 2.0),
+            (OrnsteinUhlenbeckProcess!, [1.0], [2.0]),
+        )
+        source = constructor(1.0, 0.0, 1.0, 0.0, W0; rng = Xoshiro(41))
+        @test_throws ArgumentError("cannot override Z0 for Ornstein–Uhlenbeck or geometric Brownian noise because auxiliary increments use the primary state") remake(
+            source; Z0 = W0, rng = Xoshiro(42)
+        )
+        rebuilt = remake(source; W0 = W1, rng = Xoshiro(42))
+        reference = Xoshiro(42)
+        expected = 2.0
+        for step in 1:2
+            expected = exp(-dt) * expected + sqrt((1 - exp(-2dt)) / 2) * randn(reference)
+            calculate_step!(rebuilt, dt, nothing, nothing)
+            accept_step!(rebuilt, dt, nothing, nothing, false)
+            @test rebuilt.curW ≈ (W0 isa Number ? expected : [expected])
+            @test rebuilt.curt == step * dt
+            @test rebuilt.curZ === nothing
+        end
+    end
+end
+
+@testset "Remake preserves a captured RNG alias" begin
+    using DiffEqNoiseProcess, Test
+    using SciMLBase: remake
+
+    shared = Xoshiro(42)
+    dist = (dW, W, dt, u, p, t, rng) -> randn(shared) + randn(rng)
+    source = NoiseProcess{false}(0.0, 0.0, nothing, dist, nothing; rng = shared, cache = (; shared))
+    expected_stream = Xoshiro(42)
+    expected_next = randn(expected_stream) + randn(expected_stream)
+    for r in (remake(source), remake(source; t0 = 2.0), remake(source; rng = Xoshiro(42)))
+        @test r.cache.shared === r.rng
+        @test r.rng !== shared
+        calculate_step!(r, 0.25, nothing, nothing)
+        accept_step!(r, 0.25, nothing, nothing, false)
+        @test r.curW == expected_next
+        @test randn(copy(r.rng)) == randn(copy(expected_stream))
+        @test randn(copy(shared)) == randn(Xoshiro(42))
+    end
+    @test_throws "captured by the noise process" remake(source; rng = MersenneTwister(42))
 end
 
 @testset "Fractional Poisson rates with integer counts" begin
