@@ -329,9 +329,7 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
         end
         check_remake_prototypes(np.dist, W0, Z0)
 
-        # Preserve aliases between the distribution, bridge, and cache.
-        dist, bridge, covariance, rswm, cache =
-            deepcopy_remake_state((np.dist, np.bridge, np.covariance, np.rswm, np.cache), np.rng, rng)
+        dist, cache = np.dist, np.cache
         if dist isa CompoundPoissonProcess! && dist.computerates && axes(dist.currate) != axes(W0)
             rates = copyto!(similar(W0, eltype(dist.currate), axes(W0)), W0)
             rebuilt = CompoundPoissonProcess!{typeof(dist.rate), typeof(rates)}(dist.rate, rates, true)
@@ -339,10 +337,12 @@ function remake(np::NoiseProcess; rng = np.rng, kwargs...)
             dist = rebuilt
         end
         result = NoiseProcess{isinplace(np)}(
-            initial..., dist, bridge;
-            covariance, rswm, cache, rng,
+            initial..., dist, np.bridge;
+            np.covariance, np.rswm, cache, rng,
             np.save_everystep, np.reset, np.reseed, np.continuous
         )
+        result.dist, result.bridge, result.covariance, result.rswm, result.cache =
+            deepcopy_remake_state((dist, np.bridge, np.covariance, np.rswm, cache), np, result)
         if conditioned
             result.reinitS₁ = deepcopy(np.reinitS₁)
             result.S₁ = deepcopy(result.reinitS₁)
@@ -362,20 +362,28 @@ function clone_noise_process(
         rng
     ) where {T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C}
     names = fieldnames(typeof(np))
-    state = map(name -> name === :rng ? nothing : getfield(np, name), names)
-    state = deepcopy_remake_state(state, np.rng, rng)
-    fields = map((name, value) -> name === :rng ? rng : value, names, state)
-    return NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C, typeof(rng)}(fields...)
+    fields = map(name -> name === :rng ? rng : getfield(np, name), names)
+    result = NoiseProcess{T, N, Tt, T2, T3, ZType, F, F2, CovType, iip, S1, S2, RSWM, C, typeof(rng)}(fields...)
+    state = map((name, field) -> name === :rng ? nothing : field, names, fields)
+    state = deepcopy_remake_state(state, np, result)
+    for (name, value) in zip(names, state)
+        name === :rng || setfield!(result, name, value)
+    end
+    return result
 end
 
-function deepcopy_remake_state(state, source_rng, rng)
-    # Map captured references to the same RNG selected for the remade process.
-    copies = IdDict{Any, Any}(source_rng => rng)
+function deepcopy_remake_state(state, source, result)
+    # Redirect captured references to the new process and its RNG before copying the graph.
+    copies = IdDict{Any, Any}(source => result, source.rng => result.rng)
     try
         return Base.deepcopy_internal(state, copies)
     catch err
-        if err isa TypeError && err.expected === typeof(source_rng) && err.got === rng
-            throw(ArgumentError("cannot change the RNG type when the source RNG is captured by the noise process"))
+        if err isa TypeError
+            if err.expected === typeof(source.rng) && err.got === result.rng
+                throw(ArgumentError("cannot change the RNG type when the source RNG is captured by the noise process"))
+            elseif err.expected === typeof(source) && err.got === result
+                throw(ArgumentError("cannot change the NoiseProcess type when its state captures the source process"))
+            end
         end
         rethrow()
     end

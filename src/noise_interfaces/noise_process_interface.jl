@@ -817,23 +817,25 @@ end
 end
 
 function resize_stack!(W::NoiseProcess, i)
-    if isinplace(W)
+    conditioned_inplace = isinplace(W) && !isempty(W.reinitS₁)
+    if conditioned_inplace
         for (_, checkpoint_W, checkpoint_Z) in W.reinitS₁
-            resize_bridge_checkpoint!(checkpoint_W, i)
-            checkpoint_Z === nothing || resize_bridge_checkpoint!(checkpoint_Z, i)
+            resize_bridge_increment!(checkpoint_W, i)
+            checkpoint_Z === nothing || resize_bridge_increment!(checkpoint_Z, i)
         end
     end
+    resize_increment! = conditioned_inplace ? resize_bridge_increment! : resize!
     for stack in (W.S₁, W.S₂), j in eachindex(stack.data)
-        resize!(stack.data[j][2], i)
-        stack.data[j][3] !== nothing && resize!(stack.data[j][3], i)
+        resize_increment!(stack.data[j][2], i)
+        stack.data[j][3] !== nothing && resize_increment!(stack.data[j][3], i)
     end
     return nothing
 end
 
-function resize_bridge_checkpoint!(increment, n)
+function resize_bridge_increment!(increment, n)
     previous_length = length(increment)
     resize!(increment, n)
-    # Added components have no endpoint increment in the original bridge.
+    # The saved increment has no contribution for the added components.
     for index in (previous_length + 1):n
         increment[index] = zero(eltype(increment))
     end
