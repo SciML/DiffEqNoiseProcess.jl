@@ -41,6 +41,7 @@ run_qa(
                 # methods to DiffEqNoiseProcess's own unexported functions.
                 :wiener_randn,          # DiffEqNoiseProcess (ReverseDiff ext)
                 :wiener_randn!,         # DiffEqNoiseProcess (ReverseDiff ext)
+                :noise_increment_zero, # DiffEqNoiseProcess (ReverseDiff ext)
                 # ReverseDiff declares nothing public; its tracked types and `track`
                 # are the only way to write a ReverseDiff rule.
                 :TrackedArray,          # ReverseDiff, not public

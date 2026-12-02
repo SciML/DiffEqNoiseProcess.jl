@@ -14,6 +14,12 @@ import ReverseDiff
 @inline collect_tracked(x::ReverseDiff.TrackedArray) = collect(x)
 @inline collect_tracked(x) = x
 
+@inline function DiffEqNoiseProcess.noise_increment_zero(
+        ::Type{ReverseDiff.TrackedReal{T, D}}
+    ) where {T, D}
+    return ReverseDiff.TrackedReal(zero(T), zero(D))
+end
+
 @inline function DiffEqNoiseProcess.NoiseProcess{true}(
         t0, W0::ReverseDiff.TrackedArray, Z0, dist, bridge; kwargs...
     )

@@ -178,6 +178,17 @@ unitvecs(n) = [Float64.(1:n .== i) for i in 1:n]
         sum(W.curW)
     end == [1.0, 2.0]
 
+    @test ReverseDiff.gradient([1.0, 2.0]) do p
+        w0 = w0_unionall(p)
+        W = WienerProcess!(0.0, w0, w0; rng = Xoshiro(1))
+        calculate_step!(W, 0.25, nothing, nothing)
+        reject_step!(W, 0.125, nothing, nothing)
+        @assert !isempty(W.S₂)
+        reject_step!(W, 0.0625, nothing, nothing)
+        accept_step!(W, 0.0625, nothing, nothing, false)
+        sum(W.curW) + sum(W.curZ)
+    end == [2.0, 4.0]
+
     plain_dW2 = begin
         W = WienerProcess!(0.0, zeros(2); rng = Xoshiro(1))
         calculate_step!(W, 0.25, nothing, nothing)

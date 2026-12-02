@@ -75,6 +75,8 @@ the proposed next step `dt`.
     return nothing
 end
 
+@inline noise_increment_zero(::Type{T}) where {T} = zero(T)
+
 """
     setup_next_step!(W::AbstractNoiseProcess, u, p)
 
@@ -134,9 +136,9 @@ and VBT implementations may prepare a value directly.
             end
         else
             dttmp = zero(W.dt)
-            fill!(W.dW, zero(eltype(W.dW)))
+            fill!(W.dW, noise_increment_zero(eltype(W.dW)))
             if W.Z !== nothing
-                fill!(W.dZ, zero(eltype(W.dZ)))
+                fill!(W.dZ, noise_increment_zero(eltype(W.dZ)))
             end
         end
         while !isempty(W.S₁)
@@ -420,9 +422,9 @@ must throw an informative error instead of silently reusing an invalid increment
             end
         else
             dttmp = zero(W.dt)
-            fill!(W.dWtmp, zero(eltype(W.dWtmp)))
+            fill!(W.dWtmp, noise_increment_zero(eltype(W.dWtmp)))
             if W.Z !== nothing
-                fill!(W.dZtmp, zero(eltype(W.dZtmp)))
+                fill!(W.dZtmp, noise_increment_zero(eltype(W.dZtmp)))
             end
         end
         if length(W.S₂) > W.maxstacksize2
