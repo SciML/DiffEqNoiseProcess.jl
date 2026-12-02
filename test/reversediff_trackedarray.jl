@@ -166,4 +166,43 @@ unitvecs(n) = [Float64.(1:n .== i) for i in 1:n]
     sde_fd(h) = [(sde_loss(sde_p + h * e) - sde_loss(sde_p - h * e)) / (2h) for e in unitvecs(2)]
     @test sde_fd(1.0e-5) ≈ sde_fd(0.5e-5) rtol = 1.0e-6
     @test sde_adjoint ≈ sde_fd(0.5e-5) rtol = 1.0e-6
+
+    w0_unionall(p) = [i == 1 ? p[1] : 2.0 * p[2] for i in 1:2]
+    @test ReverseDiff.gradient([1.0, 2.0]) do p
+        w0 = w0_unionall(p)
+        @assert w0 isa Vector{ReverseDiff.TrackedReal{Float64, Float64}}
+        W = WienerProcess!(0.0, w0; rng = Xoshiro(1))
+        W.dt = 0.25
+        setup_next_step!(W, nothing, nothing)
+        accept_step!(W, 0.25, nothing, nothing, false)
+        sum(W.curW)
+    end == [1.0, 2.0]
+
+    plain_dW2 = begin
+        W = WienerProcess!(0.0, zeros(2); rng = Xoshiro(1))
+        calculate_step!(W, 0.25, nothing, nothing)
+        W.dW
+    end
+    @test ReverseDiff.gradient([1.0, 2.0]) do p
+        W = WienerProcess!(0.0, w0_unionall(p); rng = Xoshiro(1))
+        calculate_step!(W, 0.25, nothing, nothing)
+        sum(W.dW[i] * p[i] for i in eachindex(W.dW, p))
+    end == plain_dW2
+
+    plain_dW16 = begin
+        W = WienerProcess!(0.0, zeros(16); rng = Xoshiro(12345))
+        calculate_step!(W, 0.25, nothing, nothing)
+        W.dW
+    end
+    p16 = ReverseDiff.track(collect(1.0:16.0))
+    w16_ua = [i == 1 ? p16[1] : 2.0 * p16[i] for i in 1:16]
+    @test w16_ua isa Vector{ReverseDiff.TrackedReal{Float64, Float64}}
+    W16_ua = WienerProcess!(0.0, w16_ua; rng = Xoshiro(12345))
+    calculate_step!(W16_ua, 0.25, nothing, nothing)
+    @test map(x -> getfield(x, :value), W16_ua.dW) == plain_dW16
+
+    p_view = ReverseDiff.track([1.0, 2.0])
+    w_view = w0_unionall(p_view)
+    @test DiffEqNoiseProcess.wiener_randn!(Xoshiro(1), @view w_view[1:2]) == w_view[1:2]
+    @test !any(ReverseDiff.hastape, w_view)
 end

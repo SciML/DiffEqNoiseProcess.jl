@@ -45,15 +45,18 @@ end
     )
     return ReverseDiff.track(convert.(eltype(proto.value), randn(rng, size(proto))))
 end
-# Draws are stored as plain Reals so convert yields tape-free TrackedReals;
-# ReverseDiff.track would attach a fresh tape that can capture later operations
-# and silently drop gradients of the active tape.
+# Construct tape-free TrackedReals directly: ReverseDiff.track would attach a
+# fresh tape that can capture later ops and drop active-tape gradients, while
+# converting raw Reals fails on UnionAll TrackedReal{V, D} element types.
 @inline function DiffEqNoiseProcess.wiener_randn!(
         rng::AbstractRNG,
-        rand_vec::Array{<:ReverseDiff.TrackedReal{T}}
-    ) where {T}
+        rand_vec::Array{<:ReverseDiff.TrackedReal{T, D}}
+    ) where {T, D}
     draws = DiffEqNoiseProcess.wiener_randn!(rng, Array{T}(undef, size(rand_vec)))
-    return copyto!(rand_vec, draws)
+    @inbounds for i in eachindex(rand_vec, draws)
+        rand_vec[i] = ReverseDiff.TrackedReal(draws[i], zero(D))
+    end
+    return rand_vec
 end
 @inline function DiffEqNoiseProcess.wiener_randn!(
         rng::AbstractRNG,
@@ -61,7 +64,13 @@ end
             <:ReverseDiff.TrackedReal,
         }
     )
-    return rand_vec .= randn.((rng,), typeof.(value.(rand_vec)))
+    @inbounds for i in eachindex(rand_vec)
+        x = rand_vec[i]
+        rand_vec[i] = ReverseDiff.TrackedReal(
+            randn(rng, typeof(value(x))), zero(getfield(x, :deriv))
+        )
+    end
+    return rand_vec
 end
 
 end
