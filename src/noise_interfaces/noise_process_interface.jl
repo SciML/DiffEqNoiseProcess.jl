@@ -908,12 +908,12 @@ function _resize_noise!(W::NoiseProcess, n, m, u, p, t)
     dZ = m === nothing ? W.dZ : sample(W.dZ, m, W.dt)
 
     curW, dWtilde, dWtmp = zeroed(W.curW, n), zeroed(W.dWtilde, n), zeroed(W.dWtmp, n)
-    if m !== nothing
-        curZ, dZtilde, dZtmp = zeroed(W.curZ, m), zeroed(W.dZtilde, m), zeroed(W.dZtmp, m)
-    end
     if !isinplace(W)
         W.dW, W.curW, W.dWtilde, W.dWtmp = dW, curW, dWtilde, dWtmp
-        if m !== nothing
+    end
+    if m !== nothing
+        curZ, dZtilde, dZtmp = zeroed(W.curZ, m), zeroed(W.dZtilde, m), zeroed(W.dZtmp, m)
+        if !isinplace(W)
             W.dZ, W.curZ, W.dZtilde, W.dZtmp = dZ, curZ, dZtilde, dZtmp
         end
     end
