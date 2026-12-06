@@ -58,6 +58,12 @@ setup_next_step!
 save_noise!
 ```
 
+## Resizing
+
+```@docs
+resize!(::NoiseProcess, ::Integer)
+```
+
 ## Configuration
 
 ### Rejection Sampling with Memory (RSWM)
