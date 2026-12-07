@@ -825,27 +825,33 @@ function resize_stack!(W::NoiseProcess, i)
 end
 
 """
-    resize!(W::NoiseProcess, n::Integer; u = nothing, p = nothing, t = W.curt)
-    resize!(W::NoiseProcess, n::Integer, m::Integer; u = nothing, p = nothing, t = W.curt)
+    resize!(W::NoiseProcess, n::Integer, m::Union{Integer, Nothing}; u = nothing, p = nothing, t = W.curt)
 
 Resize the primary noise of `W` to `n` components and its auxiliary noise to `m`
-components. The one-length form uses `m = n` when `W` has an auxiliary process. The
-three-argument form requires an auxiliary process and throws an `ArgumentError` when
-`W` has none. Returns `W`.
+components. Pass `m = nothing` if and only if `W` has no auxiliary process. Returns `W`.
+
+The two-argument `resize!(W, k)` is the `AbstractVectorOfArray` method, which resizes
+the saved time series to `k` points rather than the number of noise components.
 
 The primary and auxiliary storage are resized independently: every retained
 component keeps its value, so growing the primary from 4 to 5 and the auxiliary from
 6 to 10 keeps all six auxiliary entries. This covers the current values, the pending
 increments, the scratch buffers, and every entry of the rejection-sampling stacks,
-both active entries and the inactive backing storage they reuse later. Saved history
-(`W.t`, `W.W`, `W.Z`) is not modified.
+both active entries and the inactive backing storage they reuse later.
+
+If only the initial value has been saved, `W.W` and `W.Z` are resized too, with new
+components set to zero. A longer saved history is not modified, and `reinit!` then
+restarts from the initial value resized to the current lengths.
 
 Newly exposed components are initialized as follows:
 
   - Active stack entries, including those kept for `reinit!`, get fresh
     increments drawn with `W.dist` over each entry's own time interval.
   - The pending increments `W.dW` and `W.dZ` get fresh increments drawn with `W.dist`
-    over `W.dt`.
+    over `W.dt`. Under `:RSwM3` with a nonempty `S₂`, which splits the pending step,
+    they are instead the sum of the new components of the `S₂` entries, plus a draw
+    over any part of `W.dt` longer than `discard_length` that `S₂` does not cover.
+    They are zero when `W.dt` is zero or no step has been prepared yet.
   - The current values `W.curW` and `W.curZ`, the scratch buffers, and inactive stack
     storage are set to zero.
 
@@ -855,57 +861,76 @@ independent components such as the Wiener processes; a distribution that reads
 whole-process state, such as `W.curW`, must not be used with growing dimensions. Draws
 happen in this order: the active entries of `S₁`, of `S₂`, and of the stack kept for
 `reinit!`, primary before auxiliary within each entry, then `W.dW`, then `W.dZ`. When
-no dimension grows, `W.rng` is not used, so resizing to the current lengths leaves the
-process and its random stream unchanged.
+no dimension grows, `W.rng` is not used, and resizing to the current lengths leaves the
+process unchanged.
 
 In-place processes resize their buffers in place. Out-of-place processes replace them
 with resized copies, so arrays previously returned by the process are not modified.
-Only vector-valued processes can be resized, and correlated processes
-(`W.covariance !== nothing`) cannot change their primary length; both cases throw an
-`ArgumentError`.
+An `ArgumentError` is thrown, before `W` is changed, for processes that are not
+vector-valued, for a length change of a correlated process (`W.covariance !== nothing`),
+and for a length change of vectors that cannot be resized, such as static arrays.
 """
-function Base.resize!(W::NoiseProcess, n::Integer; u = nothing, p = nothing, t = W.curt)
-    return _resize_noise!(W, n, W.Z === nothing ? nothing : n, u, p, t)
-end
-
 function Base.resize!(
-        W::NoiseProcess, n::Integer, m::Integer; u = nothing, p = nothing, t = W.curt
+        W::NoiseProcess, n::Integer, m::Union{Integer, Nothing};
+        u = nothing, p = nothing, t = W.curt
     )
-    W.Z === nothing && throw(
-        ArgumentError(
-            "this NoiseProcess has no auxiliary process; use `resize!(W, n)`"
-        )
-    )
-    return _resize_noise!(W, n, m, u, p, t)
-end
-
-function _resize_noise!(W::NoiseProcess, n, m, u, p, t)
-    W.curW isa AbstractVector ||
+    W.curW isa AbstractVector && (W.Z === nothing || W.curZ isa AbstractVector) ||
         throw(ArgumentError("only vector-valued noise processes can be resized"))
+    (m === nothing) == (W.Z === nothing) || throw(
+        ArgumentError("pass `m = nothing` exactly when there is no auxiliary process")
+    )
     (n < 0 || (m !== nothing && m < 0)) &&
         throw(ArgumentError("noise lengths must be nonnegative"))
-    W.covariance !== nothing && n != length(W.curW) && throw(
-        ArgumentError("cannot resize a NoiseProcess with a covariance matrix")
-    )
+    n == length(W.curW) && (m === nothing || m == length(W.curZ)) && return W
+    W.covariance === nothing ||
+        throw(ArgumentError("cannot resize a NoiseProcess with a covariance matrix"))
+    _isresizable(W, W.curW, n) && (m === nothing || _isresizable(W, W.curZ, m)) ||
+        throw(ArgumentError("the vectors of this NoiseProcess cannot be resized"))
+
+    # A new process holds `dt == t0` and `dW == W0` as placeholders.
+    unprepared = W.iter == 0 && W.dt == first(W.t) && W.dW == first(W.W)
+    pending = !iszero(W.dt) && !unprepared
 
     # Buffers can be shared (`S₁` and `reinitS₁` hold the same bridge endpoints,
     # out-of-place steps rebind fields to stack entries), so each distinct buffer
-    # is resized once and every reference to it is pointed at the result.
-    # Sampled buffers are visited before zeroed ones so a shared buffer that is
-    # an active increment anywhere receives draws.
+    # is resized once. Sampled buffers must be visited before zeroed ones.
     done = IdDict{Any, Any}()
-    sample(x, len, h) = _resized_buffer!(done, W, x, len, h, true, u, p, t)
-    zeroed(x, len) = _resized_buffer!(done, W, x, len, nothing, false, u, p, t)
+    sample(x, len, h) = _resized_buffer!(done, W, x, len, h, u, p, t)
+    zeroed(x, len) = _resized_buffer!(done, W, x, len, nothing, u, p, t)
+
+    function increment(x, len, i)
+        haskey(done, x) && return done[x]
+        pending || return zeroed(x, len)
+        adaptive_alg(W) == :RSwM3 && !isempty(W.S₂) || return sample(x, len, W.dt)
+        covered = sum(first, W.S₂)
+        covers = isapprox(covered, W.dt)
+        # `calculate_step!` can leave a longer, outdated `S₂` behind
+        covers || abs(covered) < abs(W.dt) || return sample(x, len, W.dt)
+        old = length(x)
+        y = zeroed(x, len)
+        len > old || return y
+        new = @view y[(old + 1):len]
+        for e in W.S₂
+            new .+= @view e[i][(old + 1):len]
+        end
+        dtleft = DiffEqBase.ODE_DEFAULT_NORM(W.dt - covered, W.curt)
+        if !covers && dtleft > W.rswm.discard_length
+            new .+= _draw!(fill!(similar(new), zero(eltype(new))), W, dtleft, u, p, t)
+        end
+        return y
+    end
 
     stacks = (W.S₁, W.S₂, W.reinitS₁)
-    for active in (true, false), S in stacks, j in eachindex(S.data)
-        active == (j <= length(S)) || continue
+    for S in stacks, j in 1:length(S)
         h, x, z = S.data[j]
-        resize = active ? (y, len) -> sample(y, len, h) : zeroed
-        S.data[j] = (h, resize(x, n), m === nothing ? z : resize(z, m))
+        S.data[j] = (h, sample(x, n, h), m === nothing ? z : sample(z, m, h))
     end
-    dW = sample(W.dW, n, W.dt)
-    dZ = m === nothing ? W.dZ : sample(W.dZ, m, W.dt)
+    dW = increment(W.dW, n, 2)
+    dZ = m === nothing ? W.dZ : increment(W.dZ, m, 3)
+    for S in stacks, j in (length(S) + 1):length(S.data)
+        h, x, z = S.data[j]
+        S.data[j] = (h, zeroed(x, n), m === nothing ? z : zeroed(z, m))
+    end
 
     curW, dWtilde, dWtmp = zeroed(W.curW, n), zeroed(W.dWtilde, n), zeroed(W.dWtmp, n)
     if !isinplace(W)
@@ -917,28 +942,44 @@ function _resize_noise!(W::NoiseProcess, n, m, u, p, t)
             W.dZ, W.curZ, W.dZtilde, W.dZtmp = dZ, curZ, dZtilde, dZtmp
         end
     end
+    if length(W.t) == 1
+        W.W[1] = _zero_extended(first(W.W), n)
+        m === nothing || (W.Z[1] = _zero_extended(first(W.Z), m))
+    end
     return W
 end
 
-function _resized_buffer!(done, W, x, n, h, sample, u, p, t)
+function _isresizable(W, x, n)
+    return isinplace(W) ? applicable(resize!, x, n) : similar(x, n) isa typeof(x)
+end
+
+function _zero_extended(x, n)
+    y = fill!(similar(x, n), zero(eltype(x)))
+    copyto!(y, 1, x, 1, min(length(x), n))
+    return y
+end
+
+function _draw!(x, W, h, u, p, t)
+    if isinplace(W)
+        W.dist(x, W, h, u, p, t, W.rng)
+    else
+        copyto!(x, W.dist(x, W, h, u, p, t, W.rng))
+    end
+    return x
+end
+
+# `h === nothing` zeroes the new components instead of sampling them.
+function _resized_buffer!(done, W, x, n, h, u, p, t)
     haskey(done, x) && return done[x]
     old = length(x)
     if isinplace(W)
         y = resize!(x, n)
+        n > old && fill!(@view(y[(old + 1):n]), zero(eltype(y)))
     else
-        y = similar(x, n)
-        copyto!(y, 1, x, 1, min(old, n))
+        y = _zero_extended(x, n)
     end
     done[x] = y
-    n > old || return y
-    new = @view y[(old + 1):n]
-    if !sample
-        fill!(new, zero(eltype(y)))
-    elseif isinplace(W)
-        W.dist(new, W, h, u, p, t, W.rng)
-    else
-        copyto!(new, W.dist(new, W, h, u, p, t, W.rng))
-    end
+    h !== nothing && n > old && _draw!(@view(y[(old + 1):n]), W, h, u, p, t)
     return y
 end
 

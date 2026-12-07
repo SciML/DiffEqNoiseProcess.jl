@@ -61,7 +61,7 @@ save_noise!
 ## Resizing
 
 ```@docs
-resize!(::NoiseProcess, ::Integer)
+resize!(::NoiseProcess, ::Integer, ::Union{Integer, Nothing})
 ```
 
 ## Configuration

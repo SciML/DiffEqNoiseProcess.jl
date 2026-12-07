@@ -28,16 +28,28 @@ function DiffEqBase.reinit!(
 
     # Back to noise' starting state
     W.curt = first(W.t)
+    W0 = first(W.W)
+    Z0 = W.Z === nothing ? nothing : first(W.Z)
+    if W isa NoiseProcess && W.curW isa AbstractVector
+        # `resize!` leaves a longer saved history at its old lengths
+        length(W0) == length(W.dW) || (W0 = _zero_extended(W0, length(W.dW)))
+        Z0 === nothing || length(Z0) == length(W.dZ) ||
+            (Z0 = _zero_extended(Z0, length(W.dZ)))
+        if erase_sol
+            W.W[1] = W0
+            Z0 === nothing || (W.Z[1] = Z0)
+        end
+    end
 
     if isinplace(W)
-        W.curW .= first(W.W)
+        W.curW .= W0
         if W.Z !== nothing
-            W.curZ .= first(W.Z)
+            W.curZ .= Z0
         end
     else
-        W.curW = first(W.W)
+        W.curW = W0
         if W.Z !== nothing
-            W.curZ = first(W.Z)
+            W.curZ = Z0
         end
     end
 
