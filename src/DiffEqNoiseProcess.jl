@@ -16,6 +16,8 @@ import SciMLBase: add_tstop!, reinit!, AbstractNoiseProcess, AbstractNoiseProble
 
 import CommonSolve: step!
 
+import SciMLBase: remake
+
 import PoissonRandom, Distributions
 
 import QuadGK
