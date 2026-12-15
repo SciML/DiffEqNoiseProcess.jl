@@ -211,19 +211,26 @@ function DiffEqBase.reinit!(
     W.dt = dt
 
     if isinplace(W)
-        W.curW .= W.W[1]
+        if t0 == W.t[1]
+            W.curW .= W.W[1]
+            if W.Z !== nothing
+                W.curZ .= W.Z[1]
+            end
+        else
+            W(W.curW, W.curZ, nothing, nothing, t0)
+        end
         W.dW .= W.curW
         if W.Z !== nothing
-            W.curZ .= W.Z[1]
             W.dZ .= W.curZ
         end
     else
-        W.curW = W.W[1]
-        W.dW = W.curW
-        if W.Z !== nothing
-            W.curZ = W.Z[1]
-            W.dZ = W.curZ
+        W.curW, W.curZ = if t0 == W.t[1]
+            W.W[1], W.Z === nothing ? nothing : W.Z[1]
+        else
+            W(t0)
         end
+        W.dW = W.curW
+        W.dZ = W.curZ
     end
 
     return nothing
