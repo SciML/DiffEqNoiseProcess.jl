@@ -102,15 +102,24 @@ function DiffEqBase.reinit!(
     if t0 == W.t[1]
         idx = 1
     else
-        tdir = sign(W.t[2] - W.t[1])
-        @inbounds idx = searchsortedfirst(
-            W.t, t0 - tdir * 10eps(typeof(t0)),
-            rev = tdir < 0
-        )
-        # (tdir < 0) && (idx -= one(idx))
+        idx = searchsortedfirst(W.t, t0; rev = W.t[end] < W.t[1])
     end
 
-    if isinplace(W)
+    if idx > 1 && t0 != W.t[idx]
+        h = W.t[idx] - W.t[idx - 1]
+        Θ = (t0 - W.t[idx - 1]) / h
+        if isinplace(W)
+            linear_interpolant!(W.curW, Θ, h, W.W[idx - 1], W.W[idx])
+            if W.Z !== nothing
+                linear_interpolant!(W.curZ, Θ, h, W.Z[idx - 1], W.Z[idx])
+            end
+        else
+            W.curW = linear_interpolant(Θ, h, W.W[idx - 1], W.W[idx])
+            if W.Z !== nothing
+                W.curZ = linear_interpolant(Θ, h, W.Z[idx - 1], W.Z[idx])
+            end
+        end
+    elseif isinplace(W)
         W.curW .= W.W[idx]
         if W.Z !== nothing
             W.curZ .= W.Z[idx]
