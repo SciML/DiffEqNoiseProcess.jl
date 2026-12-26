@@ -2,7 +2,6 @@ module DiffEqNoiseProcess
 
 using ResettableStacks: ResettableStacks
 using DiffEqBase: DiffEqBase
-using RecipesBase: RecipesBase
 using RecursiveArrayTools: RecursiveArrayTools, recursivecopy
 using StaticArraysCore: StaticArraysCore, SArray
 using Random: Random, AbstractRNG, randn!, Xoshiro
