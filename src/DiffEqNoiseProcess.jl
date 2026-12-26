@@ -25,7 +25,7 @@ import GPUArraysCore
 
 using DiffEqBase: @..
 
-using Base: deleteat!, convert, copyto!
+using Base: convert, copyto!
 
 include("types.jl")
 include("copy_noise_types.jl")
