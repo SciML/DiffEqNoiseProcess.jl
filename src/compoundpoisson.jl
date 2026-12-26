@@ -151,11 +151,14 @@ struct CompoundPoissonProcess!{R, CR}
     rate::R
     currate::CR
     computerates::Bool
+    function CompoundPoissonProcess!{R, CR}(rate, currate, computerates) where {R, CR}
+        return new{R, CR}(rate, currate, computerates)
+    end
     function CompoundPoissonProcess!(
             rate, t0, W0; computerates = true,
             rswm = RSWM(adaptivealg = :RSwM0), kwargs...
         )
-        cpp = new{typeof(rate), typeof(W0)}(rate, copy(W0), computerates)
+        cpp = CompoundPoissonProcess!{typeof(rate), typeof(W0)}(rate, copy(W0), computerates)
         return NoiseProcess{true}(
             t0, W0, nothing, cpp,
             (
@@ -163,7 +166,7 @@ struct CompoundPoissonProcess!{R, CR}
                 rng,
             ) -> cpp_bridge!(
                 rand_vec,
-                cpp, W,
+                W.dist, W,
                 W0, Wh,
                 q, h, u,
                 p, t,
