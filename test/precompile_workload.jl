@@ -1,6 +1,6 @@
 using DiffEqNoiseProcess
 using Random
-using SciMLBase: AbstractNoiseProcess
+using SciMLBase: AbstractNoiseProcess, NoiseProblem, solve
 using Test
 
 @testset "Precompile workload" begin
@@ -22,4 +22,15 @@ using Test
     value = in_place(0.05)[1]
     @test value isa Vector{Float64}
     @test length(value) == 2
+
+    for noise in (
+            WienerProcess(0.0, 0.0, 0.0),
+            WienerProcess(0.0, 0.0),
+            WienerProcess!(0.0, zeros(2), zeros(2)),
+            WienerProcess!(0.0, zeros(2)),
+        )
+        sol = solve(NoiseProblem(noise, (0.0, 1.0)); dt = 0.1)
+        @test sol.t[end] == 1.0
+        @test sol(0.55)[1] isa typeof(noise.curW)
+    end
 end
