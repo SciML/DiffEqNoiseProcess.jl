@@ -1,26 +1,3 @@
-"""
-    solve(prob::AbstractNoiseProblem; dt, kwargs...)
-
-Solve a noise problem by simulating the noise process over the specified time span.
-
-## Arguments
-- `prob`: An `AbstractNoiseProblem` containing the noise process and time span
-- `dt`: The time step size (required, no default)
-
-## Keyword Arguments
-- `seed`: Random seed for reproducible results
-- Additional keyword arguments are passed to the underlying solver
-
-## Returns
-A `NoiseProcess` object containing the simulated noise trajectory.
-
-## Example
-```julia
-W = WienerProcess(0.0, 0.0, 1.0)
-prob = NoiseProblem(W, (0.0, 1.0))
-sol = solve(prob; dt = 0.01)
-```
-"""
 # After the endpoint is snapped onto `tspan[2]`, the next step prepared inside
 # `accept_step!` still corresponds to the unsnapped `curt`. For function-evaluated
 # noises the prepared step is a pure function of `curt`, so recompute it at the
@@ -31,10 +8,13 @@ resync_prepared_step!(W::Union{NoiseFunction, NoiseTransport}) =
     calculate_step!(W, W.dt, nothing, nothing)
 resync_prepared_step!(W) = nothing
 
+noise_problem_rng(::AbstractNoiseProblem) = nothing
+noise_problem_rng(prob::SciMLBase.NoiseProblem) = get(prob.kwargs, :rng, nothing)
+
 function DiffEqBase.__solve(
         prob::AbstractNoiseProblem,
         args::Union{Nothing, SciMLBase.AbstractDEAlgorithm}...; dt = 0.0,
-        kwargs...
+        rng = noise_problem_rng(prob), kwargs...
     )
     if dt == 0.0 || dt == nothing
         error("dt must be provided to simulate a noise process. Please pass dt=...")
@@ -44,7 +24,11 @@ function DiffEqBase.__solve(
         if prob.seed != 0
             Random.seed!(W.rng, prob.seed)
         elseif W.reseed
-            Random.seed!(W.rng)
+            if rng === nothing
+                Random.seed!(W.rng)
+            else
+                Random.seed!(W.rng, rand(rng, UInt64))
+            end
         end
     end
     if W.reset

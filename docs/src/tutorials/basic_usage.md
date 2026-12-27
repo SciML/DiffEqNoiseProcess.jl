@@ -78,6 +78,37 @@ println("Final noise value: ", sol.u[end])
 println("Number of steps: ", length(sol.t))
 ```
 
+### Reproducible Simulations
+
+Set a nonzero `seed` on `NoiseProblem` to reproduce a trajectory every time you
+solve the same problem:
+
+```@example reproducible
+using DiffEqNoiseProcess, SciMLBase, Random
+
+W = RealWienerProcess(0.0, 0.0, 1.0)
+fixed = NoiseProblem(W, (0.0, 1.0); seed = 999)
+@assert solve(fixed; dt = 0.01).W == solve(fixed; dt = 0.01).W
+```
+
+You can also pass a random number generator as `rng` to `NoiseProblem` or
+`solve`. A solve of a Wiener process with the default `reseed = true` draws one
+seed from that RNG. Use a fresh RNG initialized with the same seed to replay
+the trajectory:
+
+```@example reproducible
+with_rng = NoiseProblem(W, (0.0, 1.0); rng = Xoshiro(999))
+first_run = solve(with_rng; dt = 0.01)
+second_run = solve(with_rng; dt = 0.01, rng = Xoshiro(999))
+@assert first_run.W == second_run.W
+```
+
+A nonzero problem `seed` takes precedence over either `rng` keyword for
+`NoiseProcess` and `NoiseTransport`. With `seed = 0` and the default
+`reseed = true`, the solver seeds the process from system entropy when no RNG
+is supplied. With `seed = 0` and `reseed = false`, each solve starts from a copy
+of the process's RNG state.
+
 ### Ensemble Simulations
 
 Generate multiple realizations of the same noise process:
