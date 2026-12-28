@@ -3,9 +3,9 @@ function construct_correlated_noisefunc(Γ)
     A = γ.U * Diagonal(sqrt.(γ.S))
     dist = function (dW, W, dt, u, p, t, rng)
         if dW isa AbstractArray
-            return A * sqrt.(abs(dt)) * wiener_randn(rng, dW)
+            return A * (sqrt.(abs(dt)) .* wiener_randn(rng, dW))
         else
-            return A * sqrt.(abs(dt)) * wiener_randn(rng, typeof(dW))
+            return A * (sqrt.(abs(dt)) .* wiener_randn(rng, typeof(dW)))
         end
     end
     bridge = function (dW, W, W0, Wh, q, h, u, p, t, rng)

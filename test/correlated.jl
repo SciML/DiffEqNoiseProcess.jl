@@ -57,3 +57,21 @@ using StaticArrays
     @test sol.u[1] isa SArray
     @test sol.u[end] isa SArray
 end
+
+@testset "Correlated Wiener increments do not rescale the factor matrix" begin
+    using DiffEqNoiseProcess, LinearAlgebra, Random, Test
+
+    n = 50
+    Γ = [0.5^abs(i - j) for i in 1:n, j in 1:n]
+    W = CorrelatedWienerProcess(Γ, 0.0, zeros(n); rng = Xoshiro(1))
+    dt = 0.1
+
+    γ = svd(Γ)
+    expected = sqrt(dt) * (γ.U * Diagonal(sqrt.(γ.S)) * randn(copy(W.rng), n))
+    calculate_step!(W, dt, nothing, nothing)
+    @test W.dW ≈ expected
+
+    step_bytes(W, dt) = @allocated calculate_step!(W, dt, nothing, nothing)
+    step_bytes(W, dt)
+    @test step_bytes(W, dt) < n^2 * sizeof(Float64)
+end
