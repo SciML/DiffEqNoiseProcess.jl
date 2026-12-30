@@ -261,7 +261,6 @@ end
         out = [0.0]
         interpolate!(out, nothing, make(nothing), nothing, nothing, 0.5)
         @test out == [0.5]
-        @test make(nothing)(0.125)[1] == [0.125]
 
         W = make([3.0])
         calculate_step!(W, 0.125, nothing, nothing)
@@ -278,4 +277,38 @@ end
     )
     expected = VirtualBrownianTree(0.0, [0.0]; Wend = [1.0], tree_depth = 2, rng = Xoshiro(11))
     @test W(0.375)[1] == expected(0.375)[1] != [0.0]
+end
+
+# `W(t)` calls the 10-argument form of an in-place bridge and uses the value it returns
+@testset "Virtual Brownian Tree in-place W(t) bridge calls" begin
+    using DiffEqNoiseProcess, Test, Random
+    using DiffEqNoiseProcess: INPLACE_WHITE_NOISE_DIST
+
+    make(W0, Wend, bridge) = VirtualBrownianTree!(
+        0.0, W0, nothing, INPLACE_WHITE_NOISE_DIST, bridge;
+        Wend, tree_depth = 0, search_depth = 4, rng = Xoshiro(11)
+    )
+
+    function trailing_varargs(out, W, W0, Wh, q, h, args...)
+        out .= q .* (W0 .+ Wh)
+        return out
+    end
+    @test make([0.0], [1.0], trailing_varargs)(0.25)[1] == [0.25]
+
+    # the 11-argument form uses `dW` as scratch space
+    scratch(out, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
+    function scratch(out, dW, W, W0, Wh, q, h, u, p, t, rng)
+        dW .= W0 .+ Wh
+        out .= q .* (W0 .+ Wh)
+        return out
+    end
+    W = make([0.0], [1.0], scratch)
+    calculate_step!(W, 0.25, nothing, nothing)
+    @test W.dW == [0.25]
+    @test W(0.75)[1] == [0.75]
+    @test W.dW == [0.25]
+
+    # the returned value need not fit the element type of `W0`
+    returns_only(out, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
+    @test make([0], [1], returns_only)(0.5)[1] == [1 // 2]
 end

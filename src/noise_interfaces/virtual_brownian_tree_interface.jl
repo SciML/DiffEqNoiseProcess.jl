@@ -27,14 +27,6 @@ function interpolate!(W::VirtualBrownianTree, u, p, t)
     elseif ts[i - 1] == t # Can happen if it's the first value!
         val1 = timeseries[i - 1]
         W.dZ !== nothing ? val2 = timeseries2[i - 1] : val2 = nothing
-    elseif isinplace(W)
-        val1 = copy(W.dW)
-        val2 = W.dZ === nothing ? nothing : copy(W.dZ)
-        Z0, Z1 = W.dZ === nothing ? (nothing, nothing) : (timeseries2[i - 1], timeseries2[i])
-        search_VBT!(
-            val1, val2, t, W.seeds[i - 1], ts[i - 1], ts[i], timeseries[i - 1],
-            timeseries[i], Z0, Z1, W, W.rng
-        )
     else
         if W.dZ !== nothing
             val1,
@@ -234,11 +226,10 @@ function create_VBT_cache(
             h = t1 - t0
             #q = (t-t0)/h # == 1//2 defined above
 
-            # in-place bridges return their first argument, so each node needs its own
-            w = bridge(iip ? copy(dW) : dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+            w = bridge(vbt_buffer(iip, dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
             if Z0 !== nothing
                 Z0tmp, Z1tmp = Zs[i], Zs[i + 1]
-                z = bridge(iip ? copy(dZ) : dZ, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
+                z = bridge(vbt_buffer(iip, dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
                 push!(new_Zs, Z0tmp, z)
             end
 
@@ -262,6 +253,9 @@ function create_VBT_cache(
     return ts, Ws, Zs, seeds
 end
 
+# in-place bridges write into and return their first argument, out-of-place ones only read it
+vbt_buffer(iip, x) = iip ? copy(x) : x
+
 function search_VBT(
         t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
         rng::AbstractRNG
@@ -274,10 +268,10 @@ function search_VBT(
     h = t1 - t0
     q = 1 // 2
 
-    out1 = W.bridge(W.dW, nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
+    out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        out2 = W.bridge(W.dZ, nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+        out2 = W.bridge(vbt_buffer(isinplace(W), W.dZ), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
     else
         out2 = nothing
     end
@@ -311,10 +305,10 @@ function search_VBT(
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        out1 = W.bridge(W.dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+        out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
             out2 = W.bridge(
-                W.dZ, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
+                vbt_buffer(isinplace(W), W.dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
                 nothing, rng
             )
         end
@@ -323,8 +317,8 @@ function search_VBT(
     return out1, out2
 end
 
-# Writes into `out`. Custom in-place bridges may take `W.dW` after `out`, as this search has
-# always passed it; bridges with the cache construction's signature may only return the value.
+# Writes into `out`. Custom in-place bridges may take `W.dW` after `out`; the built-in one has
+# the signature of the cache construction, whose bridges may only return the value.
 function vbt_bridge!(W::VirtualBrownianTree, out, W0, W1, q, h, rng)
     args = (W0, W1, q, h, nothing, nothing, nothing, rng)
     if applicable(W.bridge, out, W.dW, nothing, args...)
