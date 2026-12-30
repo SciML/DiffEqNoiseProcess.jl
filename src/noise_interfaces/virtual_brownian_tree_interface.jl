@@ -229,8 +229,7 @@ function create_VBT_cache(
             w = bridge(vbt_buffer(iip, dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
             if Z0 !== nothing
                 Z0tmp, Z1tmp = Zs[i], Zs[i + 1]
-                proto = vbt_zproto(bridge, iip, dW, dZ, Z0tmp, Z1tmp, q, h, rng)
-                z = bridge(vbt_buffer(iip, proto), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
+                z = vbt_zbridge(bridge, iip, dW, dZ, Z0tmp, Z1tmp, q, h, rng)
                 push!(new_Zs, Z0tmp, z)
             end
 
@@ -257,13 +256,15 @@ end
 # in-place bridges write into and return their first argument, out-of-place ones only read it
 vbt_buffer(iip, x) = iip ? copy(x) : x
 
-# `dW` is the prototype bridges have always been given for Z, typed bridges included. `dZ` is
-# needed when Z has another shape, or when an in-place bridge has to write a Z into it.
-function vbt_zproto(bridge, iip, dW, dZ, Z0, Z1, q, h, rng)
-    (iip || axes(dZ) != axes(dW)) &&
-        applicable(bridge, dZ, nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng) &&
-        return dZ
-    return dW
+# Z value from a bridge call that returns it. `dW` is the prototype bridges have always been
+# given for Z, typed bridges included. `dZ` is needed when Z has another shape, or when an
+# in-place bridge has to write a Z into it. A scalar Z cannot be written into, so an in-place
+# tree computes it in a `dW` buffer.
+function vbt_zbridge(bridge, iip, dW, dZ, Z0, Z1, q, h, rng)
+    args = (nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+    usedZ = (iip ? dZ isa AbstractArray : axes(dZ) != axes(dW)) && applicable(bridge, dZ, args...)
+    z = bridge(vbt_buffer(iip, usedZ ? dZ : dW), args...)
+    return dZ isa Number && z isa AbstractArray ? first(z) : z
 end
 
 function search_VBT(
@@ -281,8 +282,7 @@ function search_VBT(
     out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        proto = vbt_zproto(W.bridge, isinplace(W), W.dW, W.dZ, Z0, Z1, q, h, rng)
-        out2 = W.bridge(vbt_buffer(isinplace(W), proto), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+        out2 = vbt_zbridge(W.bridge, isinplace(W), W.dW, W.dZ, Z0, Z1, q, h, rng)
     else
         out2 = nothing
     end
@@ -318,11 +318,7 @@ function search_VBT(
 
         out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
-            proto = vbt_zproto(W.bridge, isinplace(W), W.dW, W.dZ, Z0tmp, Z1tmp, q, h, rng)
-            out2 = W.bridge(
-                vbt_buffer(isinplace(W), proto), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
-                nothing, rng
-            )
+            out2 = vbt_zbridge(W.bridge, isinplace(W), W.dW, W.dZ, Z0tmp, Z1tmp, q, h, rng)
         end
     end
 

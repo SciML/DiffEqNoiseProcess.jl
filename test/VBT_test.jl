@@ -334,6 +334,17 @@ end
     @test (out1, out2) == ([0.75], [6.75])
     @test W.dW == [0.25]
 
+    @testset "in place with a scalar Z, tree_depth = $tree_depth" for tree_depth in (0, 2)
+        W = VirtualBrownianTree!(
+            0.0, [0.0, 0.0], 3.0; Wend = [1.0, 1.0], Zend = 8.0, tree_depth, search_depth = 4,
+            rng = Xoshiro(11)
+        )
+        @test all(z -> z isa Float64, W.Z)
+        w, z = W(0.375)
+        @test z isa Float64
+        @test z != w[1]
+    end
+
     # bridges typed for the element type of W keep working when Z has another one
     typed(dW::Vector{Float64}, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
     @testset "Z of length $n, tree_depth = $tree_depth" for (n, tree_depth) in (
