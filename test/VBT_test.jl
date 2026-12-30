@@ -196,6 +196,18 @@ end
         test_bridge(query, inplace_without_Z, W0, Wend)
     end
 
+    @testset "in-place W(t) keeps the pending step" begin
+        W = inplace(Xoshiro(1))
+        calculate_step!(W, 0.375, nothing, nothing)
+        dW, dZ = copy(W.dW), copy(W.dZ)
+        W(0.6)
+        @test W.dW == dW
+        @test W.dZ == dZ
+        accept_step!(W, 0.375, nothing, nothing)
+        @test W.curW == W0 + dW
+        @test W.curZ == Z0 + dZ
+    end
+
     @testset "default end points, $name" for (name, make) in (
             (
                 "out of place",
