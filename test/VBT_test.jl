@@ -228,3 +228,54 @@ end
         @test abs(cov(samples[:, 1], samples[:, 2])) < 5 * (tend - t0) / sqrt(N)
     end
 end
+
+@testset "Virtual Brownian Tree in-place bridge signatures" begin
+    using DiffEqNoiseProcess, Test, Random
+    using DiffEqNoiseProcess: INPLACE_WHITE_NOISE_DIST, VBT_BRIDGE, interpolate!
+
+    # deterministic bridges: the exact value is the mean of the pinned end points
+    function bridge10(out, W, W0, Wh, q, h, u, p, t, rng)
+        out .= q .* (W0 .+ Wh)
+        return out
+    end
+    function bridge11(out, dW, W, W0, Wh, q, h, u, p, t, rng)
+        out .= q .* (W0 .+ Wh)
+        return out
+    end
+    # the cache construction uses 10 arguments and the buffer-writing search 11
+    both(args::Vararg{Any, 10}) = bridge10(args...)
+    both(args::Vararg{Any, 11}) = bridge11(args...)
+
+    @testset "$(nameof(bridge)), tree_depth = $tree_depth" for (bridge, tree_depth) in (
+            (bridge10, 0), (bridge10, 2), (bridge11, 0), (both, 0), (both, 2),
+        )
+        make(Z0) = VirtualBrownianTree!(
+            0.0, [0.0], Z0, INPLACE_WHITE_NOISE_DIST, bridge;
+            Wend = [1.0], Zend = Z0 === nothing ? nothing : [8.0], tree_depth,
+            search_depth = 3, rng = Xoshiro(11)
+        )
+        # the search stops on a midpoint of depth 3
+        W = make(nothing)
+        calculate_step!(W, 0.125, nothing, nothing)
+        @test W.dW == [0.125]
+        out = [0.0]
+        interpolate!(out, nothing, make(nothing), nothing, nothing, 0.5)
+        @test out == [0.5]
+        @test make(nothing)(0.125)[1] == [0.125]
+
+        W = make([3.0])
+        calculate_step!(W, 0.125, nothing, nothing)
+        @test (W.dW, W.dZ) == ([0.125], [0.625])
+        out1, out2 = [0.0], [0.0]
+        interpolate!(out1, out2, make([3.0]), nothing, nothing, 0.5)
+        @test (out1, out2) == ([0.5], [5.5])
+    end
+
+    # a bridge that returns its value without writing into the first argument
+    W = VirtualBrownianTree!(
+        0.0, [0.0], nothing, INPLACE_WHITE_NOISE_DIST, VBT_BRIDGE;
+        Wend = [1.0], tree_depth = 2, rng = Xoshiro(11)
+    )
+    expected = VirtualBrownianTree(0.0, [0.0]; Wend = [1.0], tree_depth = 2, rng = Xoshiro(11))
+    @test W(0.375)[1] == expected(0.375)[1] != [0.0]
+end

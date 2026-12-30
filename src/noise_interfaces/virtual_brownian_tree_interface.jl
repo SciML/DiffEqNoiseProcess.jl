@@ -323,6 +323,19 @@ function search_VBT(
     return out1, out2
 end
 
+# Writes into `out`. Custom in-place bridges may take `W.dW` after `out`, as this search has
+# always passed it; bridges with the cache construction's signature may only return the value.
+function vbt_bridge!(W::VirtualBrownianTree, out, W0, W1, q, h, rng)
+    args = (W0, W1, q, h, nothing, nothing, nothing, rng)
+    if applicable(W.bridge, out, W.dW, nothing, args...)
+        W.bridge(out, W.dW, nothing, args...)
+    else
+        val = W.bridge(out, nothing, args...)
+        val === nothing || val === out || copyto!(out, val)
+    end
+    return nothing
+end
+
 function search_VBT!(
         out1, out2, t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
         rng::AbstractRNG
@@ -343,13 +356,10 @@ function search_VBT!(
         copyto!(W.Z1tmp, Z1)
     end
 
-    W.bridge(out1, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing, rng)
+    vbt_bridge!(W, out1, W.W0tmp, W.W1tmp, q, h, rng)
 
     if Z0 !== nothing
-        W.bridge(
-            out2, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-            rng
-        )
+        vbt_bridge!(W, out2, W.Z0tmp, W.Z1tmp, q, h, rng)
     end
 
     while (abs(t - tmid) > W.atol && depth < W.search_depth)
@@ -374,15 +384,9 @@ function search_VBT!(
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        W.bridge(
-            out1, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
-            rng
-        )
+        vbt_bridge!(W, out1, W.W0tmp, W.W1tmp, q, h, rng)
         if Z0 !== nothing
-            W.bridge(
-                out2, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-                rng
-            )
+            vbt_bridge!(W, out2, W.Z0tmp, W.Z1tmp, q, h, rng)
         end
     end
 
