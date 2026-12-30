@@ -229,7 +229,8 @@ function create_VBT_cache(
             w = bridge(vbt_buffer(iip, dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
             if Z0 !== nothing
                 Z0tmp, Z1tmp = Zs[i], Zs[i + 1]
-                z = bridge(vbt_buffer(iip, dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
+                proto = vbt_zproto(bridge, iip, dW, dZ, Z0tmp, Z1tmp, q, h, rng)
+                z = bridge(vbt_buffer(iip, proto), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
                 push!(new_Zs, Z0tmp, z)
             end
 
@@ -256,6 +257,15 @@ end
 # in-place bridges write into and return their first argument, out-of-place ones only read it
 vbt_buffer(iip, x) = iip ? copy(x) : x
 
+# `dW` is the prototype bridges have always been given for Z, typed bridges included. `dZ` is
+# needed when Z has another shape, or when an in-place bridge has to write a Z into it.
+function vbt_zproto(bridge, iip, dW, dZ, Z0, Z1, q, h, rng)
+    (iip || axes(dZ) != axes(dW)) &&
+        applicable(bridge, dZ, nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng) &&
+        return dZ
+    return dW
+end
+
 function search_VBT(
         t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
         rng::AbstractRNG
@@ -271,7 +281,8 @@ function search_VBT(
     out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        out2 = W.bridge(vbt_buffer(isinplace(W), W.dZ), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+        proto = vbt_zproto(W.bridge, isinplace(W), W.dW, W.dZ, Z0, Z1, q, h, rng)
+        out2 = W.bridge(vbt_buffer(isinplace(W), proto), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
     else
         out2 = nothing
     end
@@ -307,8 +318,9 @@ function search_VBT(
 
         out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
+            proto = vbt_zproto(W.bridge, isinplace(W), W.dW, W.dZ, Z0tmp, Z1tmp, q, h, rng)
             out2 = W.bridge(
-                vbt_buffer(isinplace(W), W.dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
+                vbt_buffer(isinplace(W), proto), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
                 nothing, rng
             )
         end
@@ -317,12 +329,14 @@ function search_VBT(
     return out1, out2
 end
 
-# Writes into `out`. Custom in-place bridges may take `W.dW` after `out`; the built-in one has
-# the signature of the cache construction, whose bridges may only return the value.
+# Writes into `out`. Custom in-place bridges may take a `dW` scratch array after `out`, which
+# must not be `W.dW`: that holds the pending step. The built-in bridge has the signature of the
+# cache construction, whose bridges may only return the value.
 function vbt_bridge!(W::VirtualBrownianTree, out, W0, W1, q, h, rng)
     args = (W0, W1, q, h, nothing, nothing, nothing, rng)
-    if applicable(W.bridge, out, W.dW, nothing, args...)
-        W.bridge(out, W.dW, nothing, args...)
+    if applicable(W.bridge, out, W.dWtmp, nothing, args...)
+        copyto!(W.dWtmp, W.dW)
+        W.bridge(out, W.dWtmp, nothing, args...)
     else
         val = W.bridge(out, nothing, args...)
         val === nothing || val === out || copyto!(out, val)

@@ -312,3 +312,43 @@ end
     returns_only(out, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
     @test make([0], [1], returns_only)(0.5)[1] == [1 // 2]
 end
+
+@testset "Virtual Brownian Tree bridge scratch and Z prototype" begin
+    using DiffEqNoiseProcess, Test, Random
+    using DiffEqNoiseProcess: INPLACE_WHITE_NOISE_DIST, WHITE_NOISE_DIST, interpolate!
+
+    # an 11-argument bridge may use `dW` as scratch space, also while computing Z
+    function scratch(out, dW, W, W0, Wh, q, h, u, p, t, rng)
+        dW .= W0 .+ Wh
+        out .= q .* dW
+        return out
+    end
+    W = VirtualBrownianTree!(
+        0.0, [0.0], [3.0], INPLACE_WHITE_NOISE_DIST, scratch;
+        Wend = [1.0], Zend = [8.0], tree_depth = 0, search_depth = 4, rng = Xoshiro(11)
+    )
+    calculate_step!(W, 0.25, nothing, nothing)
+    @test (W.dW, W.dZ) == ([0.25], [1.25])
+    out1, out2 = [0.0], [0.0]
+    interpolate!(out1, out2, W, nothing, nothing, 0.75)
+    @test (out1, out2) == ([0.75], [6.75])
+    @test W.dW == [0.25]
+
+    # bridges typed for the element type of W keep working when Z has another one
+    typed(dW::Vector{Float64}, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
+    @testset "Z of length $n, tree_depth = $tree_depth" for (n, tree_depth) in (
+            (1, 0), (1, 2), (2, 0),
+        )
+        W = VirtualBrownianTree(
+            0.0, [0.0], fill(3.0f0, n), WHITE_NOISE_DIST, typed;
+            Wend = [1.0], Zend = fill(8.0f0, n), tree_depth, search_depth = 4,
+            rng = Xoshiro(11)
+        )
+        # a recursive query and one at the first midpoint
+        for t in (0.125, 0.5)
+            w, z = W(t)
+            @test w == [t]
+            @test z == fill(3 + 5t, n)
+        end
+    end
+end
