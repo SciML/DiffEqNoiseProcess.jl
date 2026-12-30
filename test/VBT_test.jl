@@ -212,5 +212,7 @@ end
             samples[k, :] .= [W.W[end]; W.Z[end]]
         end
         test_moments(samples, [0.0, 3.0], tend - t0)
+        # W and Z are independent
+        @test abs(cov(samples[:, 1], samples[:, 2])) < 5 * (tend - t0) / sqrt(N)
     end
 end

@@ -1381,7 +1381,7 @@ function VirtualBrownianTree{iip}(
         Z,
         seeds = create_VBT_cache(
         bridge, t0, W0, Z0, tend, Wend, Zend, rng, tree_depth,
-        search_depth
+        search_depth, iip
     )
 
     if iip
