@@ -128,3 +128,85 @@
     @test sol2.u ≈ sol3.u
     @test sol2.u ≈ reverse(sol1.u) rtol = 0.01
 end
+
+# The tree samples midpoints from the conditional law of the Brownian bridge, so with
+# W and Z pinned at both ends the value at a node is exactly
+# N(a + (t - t0) / (tend - t0) * (b - a), (t - t0) * (tend - t) / (tend - t0)).
+# Between nodes, `W(t)` returns the value at the first dyadic midpoint within `atol`
+# of `t`, so the default `atol = 1e-10` changes these moments by O(1e-10) only.
+@testset "Virtual Brownian Tree bridge moments" begin
+    using DiffEqNoiseProcess, Test, Random, Statistics
+
+    N = 10_000
+    t0, tend = 0.0, 2.0
+    # cached nodes (0.5, 1.0, 1.5), a deeper dyadic point and two non-dyadic points
+    ts = [0.5, 1.0, 1.5, 0.375, 0.6, 1.9]
+
+    # 5 standard errors: sqrt(v / N) for the mean, v * sqrt(2 / (N - 1)) for the variance
+    function test_moments(samples, means, v)
+        @test all(abs.(vec(mean(samples; dims = 1)) .- means) .< 5 * sqrt(v / N))
+        @test all(abs.(vec(var(samples; dims = 1)) .- v) .< 5 * v * sqrt(2 / (N - 1)))
+    end
+
+    # the first `length(a)` columns are W, the rest Z
+    function test_bridge(query, make, a, b)
+        samples = [zeros(N, length(a)) for _ in ts]
+        for k in 1:N
+            W = make(Xoshiro(k))
+            for (j, t) in enumerate(ts)
+                w, z = query(W, t)
+                samples[j][k, :] .= [w; z]
+            end
+        end
+        for (j, t) in enumerate(ts)
+            θ = (t - t0) / (tend - t0)
+            test_moments(samples[j], a .+ θ .* (b .- a), θ * (tend - t))
+            # W and Z are independent
+            v = θ * (tend - t)
+            c = cov(samples[j][:, 1], samples[j][:, end])
+            @test abs(c) < 5 * v / sqrt(N)
+        end
+    end
+
+    callable(W, t) = W(t)
+    function step_to(W, t)
+        calculate_step!(W, t - t0, nothing, nothing)
+        return W.curW + W.dW, W.curZ + W.dZ
+    end
+
+    kw = (; tend, tree_depth = 2)
+    scalar(rng) = VirtualBrownianTree(t0, 0.0, 3.0; Wend = 1.0, Zend = 8.0, rng, kw...)
+    # Z has a different length than W
+    W0, Wend = [0.0, -1.0], [1.0, 2.0]
+    Z0, Zend = [3.0, 0.0, -2.0], [8.0, -4.0, -2.0]
+    outofplace(rng) = VirtualBrownianTree(t0, W0, Z0; Wend, Zend, rng, kw...)
+    inplace(rng) = VirtualBrownianTree!(t0, W0, Z0; Wend, Zend, rng, kw...)
+
+    @testset "scalar, out of place" begin
+        test_bridge(callable, scalar, [0.0, 3.0], [1.0, 8.0])
+        test_bridge(step_to, scalar, [0.0, 3.0], [1.0, 8.0])
+    end
+    @testset "vector, $(nameof(make)), $(nameof(query))" for make in (outofplace, inplace),
+            query in (callable, step_to)
+
+        test_bridge(query, make, [W0; Z0], [Wend; Zend])
+    end
+
+    @testset "default end points, $name" for (name, make) in (
+            (
+                "out of place",
+                rng -> VirtualBrownianTree(t0, 0.0, 3.0; rng, kw...),
+            ),
+            (
+                "in place",
+                rng -> VirtualBrownianTree!(t0, [0.0], [3.0]; rng, kw...),
+            ),
+        )
+        samples = zeros(N, 2)
+        for k in 1:N
+            W = make(Xoshiro(k))
+            samples[k, :] .= [W.W[end]; W.Z[end]]
+        end
+        test_moments(samples, [0.0, 3.0], tend - t0)
+    end
+end

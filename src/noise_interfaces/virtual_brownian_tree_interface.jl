@@ -190,6 +190,7 @@ function create_VBT_cache(
     Ws = [W0, Wend]
 
     dW = Wend - W0 # for input of bridges
+    dZ = Z0 === nothing ? nothing : Zend - Z0
 
     if Z0 !== nothing
         Zs = [Z0, Zend]
@@ -225,12 +226,12 @@ function create_VBT_cache(
             h = t1 - t0
             #q = (t-t0)/h # == 1//2 defined above
 
-            w = bridge(dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+            # in-place bridges return their first argument, so each node needs its own
+            w = bridge(copy(dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
             if Z0 !== nothing
                 Z0tmp, Z1tmp = Zs[i], Zs[i + 1]
-                z = bridge(dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
-                append!(new_Zs, Z0)
-                append!(new_Zs, z)
+                z = bridge(copy(dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
+                push!(new_Zs, Z0tmp, z)
             end
 
             push!(new_ts, t0, t)
@@ -253,6 +254,9 @@ function create_VBT_cache(
     return ts, Ws, Zs, seeds
 end
 
+# in-place bridges write into their first argument, out-of-place ones only read its shape
+vbt_buffer(W::VirtualBrownianTree, x) = isinplace(W) ? copy(x) : x
+
 function search_VBT(
         t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
         rng::AbstractRNG
@@ -265,10 +269,10 @@ function search_VBT(
     h = t1 - t0
     q = 1 // 2
 
-    out1 = W.bridge(W.dW, nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
+    out1 = W.bridge(vbt_buffer(W, W.dW), nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        out2 = W.bridge(W.dW, nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+        out2 = W.bridge(vbt_buffer(W, W.dZ), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
     else
         out2 = nothing
     end
@@ -302,11 +306,11 @@ function search_VBT(
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        out1 = W.bridge(W.dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+        out1 = W.bridge(vbt_buffer(W, W.dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
             out2 = W.bridge(
-                W.dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing,
-                rng
+                vbt_buffer(W, W.dZ), nothing, Z0tmp, Z1tmp, q, h, nothing, nothing,
+                nothing, rng
             )
         end
     end
@@ -334,11 +338,11 @@ function search_VBT!(
         copyto!(W.Z1tmp, Z1)
     end
 
-    W.bridge(out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing, rng)
+    W.bridge(out1, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
         W.bridge(
-            out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
+            out2, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
             rng
         )
     end
@@ -366,12 +370,12 @@ function search_VBT!(
         h = t1 - t0
 
         W.bridge(
-            out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
+            out1, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
             rng
         )
         if Z0 !== nothing
             W.bridge(
-                out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
+                out2, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
                 rng
             )
         end

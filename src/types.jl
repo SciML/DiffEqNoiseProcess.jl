@@ -1374,7 +1374,7 @@ function VirtualBrownianTree{iip}(
     end
 
     if Zend == nothing && Z0 !== nothing
-        Zend = curW + bridge(dZ, nothing, tend - t0, nothing, nothing, nothing, rng)
+        Zend = curZ + dist(dZ, nothing, tend - t0, nothing, nothing, nothing, rng)
     end
 
     t, W,
