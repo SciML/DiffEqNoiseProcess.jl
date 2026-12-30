@@ -208,7 +208,7 @@ Modifies rand_vec to contain the GBM process increments
 """
 function (X::GeometricBrownianMotion!)(rand_vec, W, dt, u, p, t, rng) #dist!
     wiener_randn!(rng, rand_vec)
-    return @.. rand_vec = W.W[end] * expm1(X.μ - (1 / 2) * X.σ * dt + X.σ * sqrt(dt) * rand_vec)
+    return @.. rand_vec = W.W[end] * expm1((X.μ - (1 / 2) * X.σ^2) * dt + X.σ * sqrt(dt) * rand_vec)
 end
 
 """
