@@ -363,3 +363,41 @@ end
         end
     end
 end
+
+@testset "Virtual Brownian Tree Z prototype by bridge" begin
+    using DiffEqNoiseProcess, Test, Random
+    using DiffEqNoiseProcess: WHITE_NOISE_DIST
+
+    # the built-in bridges sample noise of the eltype of Z
+    @testset "complex Z, $ctor, tree_depth = $tree_depth" for ctor in (
+                VirtualBrownianTree, VirtualBrownianTree!,
+            ), tree_depth in (0, 2)
+        W = ctor(
+            0.0, [0.0], [0.0im]; Wend = [1.0], Zend = [0.0im], tree_depth, search_depth = 4,
+            rng = Xoshiro(11)
+        )
+        w, z = W(0.375)
+        @test eltype(z) == ComplexF64
+        @test all(!iszero, imag(z))
+    end
+
+    # an integer Z still gets floating point noise
+    W = VirtualBrownianTree(
+        0.0, [0.0], [3, 3]; Wend = [1.0], Zend = [8, 8], tree_depth = 0, search_depth = 4,
+        rng = Xoshiro(11)
+    )
+    @test eltype(W(0.375)[2]) == Float64
+
+    # custom bridges get the W prototype, also through a generic wrapper
+    typed(dW::Vector{Float64}, W, W0, Wh, q, h, u, p, t, rng) = q .* (W0 .+ Wh)
+    wrapper(args...) = typed(args...)
+    W = VirtualBrownianTree(
+        0.0, [0.0], Float32[3, 3], WHITE_NOISE_DIST, wrapper;
+        Wend = [1.0], Zend = Float32[8, 8], tree_depth = 0, search_depth = 4,
+        rng = Xoshiro(11)
+    )
+    w, z = W(0.125)
+    @test w == [0.125]
+    @test z == Float32[3.625, 3.625]
+    @test eltype(z) == Float32
+end

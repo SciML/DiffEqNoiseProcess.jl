@@ -256,14 +256,13 @@ end
 # in-place bridges write into and return their first argument, out-of-place ones only read it
 vbt_buffer(iip, x) = iip ? copy(x) : x
 
-# Z value from a bridge call that returns it. `dW` is the prototype bridges have always been
-# given for Z, typed bridges included. `dZ` is needed when Z has another shape, or when an
-# in-place bridge has to write a Z into it. A scalar Z cannot be written into, so an in-place
-# tree computes it in a `dW` buffer.
+# Z value from a bridge call that returns it. The built-in bridges sample noise of the prototype's
+# shape and eltype, so they get Z's own; custom ones get the W prototype, which their signatures
+# may be typed for. A scalar Z cannot be written into, so an in-place tree uses a `dW` buffer.
 function vbt_zbridge(bridge, iip, dW, dZ, Z0, Z1, q, h, rng)
-    args = (nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
-    usedZ = (iip ? dZ isa AbstractArray : axes(dZ) != axes(dW)) && applicable(bridge, dZ, args...)
-    z = bridge(vbt_buffer(iip, usedZ ? dZ : dW), args...)
+    builtin = bridge === VBT_BRIDGE || bridge === INPLACE_VBT_BRIDGE
+    proto = builtin && !(iip && dZ isa Number) ? float(dZ) : dW
+    z = bridge(vbt_buffer(iip, proto), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
     return dZ isa Number && z isa AbstractArray ? first(z) : z
 end
 
