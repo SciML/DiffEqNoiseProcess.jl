@@ -148,20 +148,20 @@ end
         @test all(abs.(vec(var(samples; dims = 1)) .- v) .< 5 * v * sqrt(2 / (N - 1)))
     end
 
-    # the first `length(a)` columns are W, the rest Z
+    # the first columns are W, the rest (if the tree has a Z) are Z
     function test_bridge(query, make, a, b)
         samples = [zeros(N, length(a)) for _ in ts]
         for k in 1:N
             W = make(Xoshiro(k))
             for (j, t) in enumerate(ts)
                 w, z = query(W, t)
-                samples[j][k, :] .= [w; z]
+                samples[j][k, :] .= z === nothing ? w : [w; z]
             end
         end
         for (j, t) in enumerate(ts)
             θ = (t - t0) / (tend - t0)
             test_moments(samples[j], a .+ θ .* (b .- a), θ * (tend - t))
-            # W and Z are independent
+            # the first and last components are independent
             v = θ * (tend - t)
             c = cov(samples[j][:, 1], samples[j][:, end])
             @test abs(c) < 5 * v / sqrt(N)
@@ -171,7 +171,7 @@ end
     callable(W, t) = W(t)
     function step_to(W, t)
         calculate_step!(W, t - t0, nothing, nothing)
-        return W.curW + W.dW, W.curZ + W.dZ
+        return W.curW + W.dW, W.dZ === nothing ? nothing : W.curZ + W.dZ
     end
 
     kw = (; tend, tree_depth = 2)
@@ -190,6 +190,10 @@ end
             query in (callable, step_to)
 
         test_bridge(query, make, [W0; Z0], [Wend; Zend])
+    end
+    inplace_without_Z(rng) = VirtualBrownianTree!(t0, W0; Wend, rng, kw...)
+    @testset "vector, in place without Z, $(nameof(query))" for query in (callable, step_to)
+        test_bridge(query, inplace_without_Z, W0, Wend)
     end
 
     @testset "default end points, $name" for (name, make) in (
