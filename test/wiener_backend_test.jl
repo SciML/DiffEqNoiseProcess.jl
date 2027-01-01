@@ -26,3 +26,24 @@ end
     @test sample isa BackendArray
     @test sample.data == randn(Xoshiro(seed), Float32, size(prototype))
 end
+
+struct OffsetAxesVector{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+
+Base.size(array::OffsetAxesVector) = size(array.data)
+Base.axes(array::OffsetAxesVector) = (0:(length(array.data) - 1),)
+Base.axes1(array::OffsetAxesVector) = axes(array, 1)
+Base.getindex(array::OffsetAxesVector, index::Int) = array.data[index + 1]
+Base.setindex!(array::OffsetAxesVector, value, index::Int) = array.data[index + 1] = value
+Base.IndexStyle(::Type{<:OffsetAxesVector}) = IndexLinear()
+Base.similar(array::OffsetAxesVector, ::Type{T}) where {T} =
+    OffsetAxesVector(similar(array.data, T))
+
+@testset "Wiener samples preserve the prototype axes" begin
+    prototype = OffsetAxesVector(zeros(Float64, 4))
+    sample = DiffEqNoiseProcess.wiener_randn(Xoshiro(0x5eed), prototype)
+
+    @test axes(sample) == axes(prototype)
+    @test all(!iszero, sample)
+end
