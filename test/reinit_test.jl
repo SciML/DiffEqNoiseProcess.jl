@@ -236,7 +236,8 @@
             ),
             output_func = (sol, ctx) -> (first(sol.W(t)), false)
         )
-        solW_at_1 = solve(ensemble_probW, EM(), dt = 1 / 10, trajectories = 40_000)
+        # Seed the ensemble to make its normal draws independent of task scheduling.
+        solW_at_1 = solve(ensemble_probW, EM(), dt = 1 / 10, trajectories = 40_000, seed = 100)
 
         @test mean(solW_at_1) ≈ expected_mean atol = 0.1
         @test var(solW_at_1) ≈ expected_variance atol = 0.1
