@@ -49,6 +49,17 @@
     sol = solve(prob_rational; dt = 1 // 10)
 end
 
+@testset "NoiseGrid reinit between knots" begin
+    using DiffEqNoiseProcess, DiffEqBase, Test
+
+    for t in ([0.0, 0.5, 1.0], [1.0, 0.5, 0.0]), value in (identity, x -> [x])
+        W = NoiseGrid(t, value.(t), value.(2 .* t))
+        reinit!(W, (t[2] - t[1]) / 2; t0 = 0.25)
+        @test W.curW == value(0.25)
+        @test W.curZ == value(0.5)
+    end
+end
+
 @testset "NoiseGrid copies share the grid and not the step state" begin
     using DiffEqNoiseProcess, StochasticDiffEq, Random, Test
 
