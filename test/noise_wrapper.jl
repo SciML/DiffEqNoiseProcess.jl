@@ -84,6 +84,43 @@ using StochasticDiffEq, LinearAlgebra
     @test W2.W[end] ≈ _W.W[end - 1]
 end
 
+@testset "NoiseWrapper first increment after reinit" begin
+    for (value, reverse) in ((identity, false), (identity, true), (x -> [x], false))
+        source = NoiseGrid([0.0, 1.0], value.([2.0, 6.0]), value.([3.0, 5.0]))
+        W = NoiseWrapper(source; reverse)
+        dt = reverse ? -0.25 : 0.25
+        reinit!(W, dt; t0 = 0.5)
+        calculate_step!(W, dt, nothing, nothing)
+
+        @test W.dW == value(4 * dt)
+        @test W.dZ == value(2 * dt)
+    end
+end
+
+@testset "NoiseWrapper reinit between Wiener process samples" begin
+    f(u, p, t) = 0.0
+    g(u, p, t) = 1.0
+    f!(du, u, p, t) = fill!(du, 0.0)
+    g!(du, u, p, t) = fill!(du, 1.0)
+    cases = ((WienerProcess, 0.0, f, g), (WienerProcess!, [0.0], f!, g!))
+    for (process, u0, drift, diffusion) in cases, reverse in (false, true), Z0 in (nothing, u0)
+        noise = process(0.0, u0, Z0; rng = Xoshiro(123), reseed = false)
+        source = solve(NoiseProblem(noise, (0.0, 2.0)); dt = 0.5)
+        w1 = first(source(1.0))
+        W = NoiseWrapper(source; reverse)
+        t0 = reverse ? 1.375 : 0.625
+        dt = reverse ? -0.125 : 0.125
+        reinit!(W, dt; t0)
+        w0, z0 = source(t0)
+        @test W.curW == w0
+        @test W.curZ == z0
+
+        prob = SDEProblem(drift, diffusion, u0, (t0, 1.0); noise = W)
+        sol = solve(prob, EM(); dt)
+        @test sol.u[end] ≈ w1 - w0
+    end
+end
+
 @testset "NoiseWrapper restart tests to interpolate" begin
     seed = 100
     u₀ = [0.75, 0.5]
