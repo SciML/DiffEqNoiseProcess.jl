@@ -29,7 +29,7 @@ An array of random numbers from the standard normal distribution with the same s
     return randn(rng, T, size(proto))
 end
 @inline function wiener_randn(rng::AbstractRNG, proto::AbstractArray{T}) where {T <: Number}
-    return randn!(rng, similar(proto, T, size(proto)))
+    return randn!(rng, similar(proto, T))
 end
 """
     wiener_randn(rng::AbstractRNG, proto::T) where {T <: StaticArraysCore.SArray}
