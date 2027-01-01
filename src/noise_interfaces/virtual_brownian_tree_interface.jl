@@ -179,7 +179,7 @@ end
 # create the cache of the VBT with depth tree_depth
 function create_VBT_cache(
         bridge, t0, W0, Z0, tend, Wend, Zend, rng::AbstractRNG,
-        tree_depth, search_depth
+        tree_depth, search_depth, iip
     )
     # total number of cached time steps and W values.
     # Must use Int64: on 32-bit Julia, 2^35 (default search_depth for atol=1e-10)
@@ -190,6 +190,7 @@ function create_VBT_cache(
     Ws = [W0, Wend]
 
     dW = Wend - W0 # for input of bridges
+    dZ = Z0 === nothing ? nothing : Zend - Z0
 
     if Z0 !== nothing
         Zs = [Z0, Zend]
@@ -225,12 +226,11 @@ function create_VBT_cache(
             h = t1 - t0
             #q = (t-t0)/h # == 1//2 defined above
 
-            w = bridge(dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+            w = bridge(vbt_buffer(iip, dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
             if Z0 !== nothing
                 Z0tmp, Z1tmp = Zs[i], Zs[i + 1]
-                z = bridge(dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing, rng)
-                append!(new_Zs, Z0)
-                append!(new_Zs, z)
+                z = vbt_zbridge(bridge, iip, dW, dZ, Z0tmp, Z1tmp, q, h, rng)
+                push!(new_Zs, Z0tmp, z)
             end
 
             push!(new_ts, t0, t)
@@ -253,6 +253,19 @@ function create_VBT_cache(
     return ts, Ws, Zs, seeds
 end
 
+# in-place bridges write into and return their first argument, out-of-place ones only read it
+vbt_buffer(iip, x) = iip ? copy(x) : x
+
+# Z value from a bridge call that returns it. The built-in bridges sample noise of the prototype's
+# shape and eltype, so they get Z's own; custom ones get the W prototype, which their signatures
+# may be typed for. A scalar Z cannot be written into, so an in-place tree uses a `dW` buffer.
+function vbt_zbridge(bridge, iip, dW, dZ, Z0, Z1, q, h, rng)
+    builtin = bridge === VBT_BRIDGE || bridge === INPLACE_VBT_BRIDGE
+    proto = builtin && !(iip && dZ isa Number) ? float(dZ) : dW
+    z = bridge(vbt_buffer(iip, proto), nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+    return dZ isa Number && z isa AbstractArray ? first(z) : z
+end
+
 function search_VBT(
         t, seed, t0, t1, W0, W1, Z0, Z1, W::VirtualBrownianTree,
         rng::AbstractRNG
@@ -265,10 +278,10 @@ function search_VBT(
     h = t1 - t0
     q = 1 // 2
 
-    out1 = W.bridge(W.dW, nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
+    out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0, W1, q, h, nothing, nothing, nothing, rng)
 
     if Z0 !== nothing
-        out2 = W.bridge(W.dW, nothing, Z0, Z1, q, h, nothing, nothing, nothing, rng)
+        out2 = vbt_zbridge(W.bridge, isinplace(W), W.dW, W.dZ, Z0, Z1, q, h, rng)
     else
         out2 = nothing
     end
@@ -302,16 +315,28 @@ function search_VBT(
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        out1 = W.bridge(W.dW, nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
+        out1 = W.bridge(vbt_buffer(isinplace(W), W.dW), nothing, W0tmp, W1tmp, q, h, nothing, nothing, nothing, rng)
         if Z0 !== nothing
-            out2 = W.bridge(
-                W.dW, nothing, Z0tmp, Z1tmp, q, h, nothing, nothing, nothing,
-                rng
-            )
+            out2 = vbt_zbridge(W.bridge, isinplace(W), W.dW, W.dZ, Z0tmp, Z1tmp, q, h, rng)
         end
     end
 
     return out1, out2
+end
+
+# Writes into `out`. Custom in-place bridges may take a `dW` scratch array after `out`, which
+# must not be `W.dW`: that holds the pending step. The built-in bridge has the signature of the
+# cache construction, whose bridges may only return the value.
+function vbt_bridge!(W::VirtualBrownianTree, out, W0, W1, q, h, rng)
+    args = (W0, W1, q, h, nothing, nothing, nothing, rng)
+    if applicable(W.bridge, out, W.dWtmp, nothing, args...)
+        copyto!(W.dWtmp, W.dW)
+        W.bridge(out, W.dWtmp, nothing, args...)
+    else
+        val = W.bridge(out, nothing, args...)
+        val === nothing || val === out || copyto!(out, val)
+    end
+    return nothing
 end
 
 function search_VBT!(
@@ -334,13 +359,10 @@ function search_VBT!(
         copyto!(W.Z1tmp, Z1)
     end
 
-    W.bridge(out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing, rng)
+    vbt_bridge!(W, out1, W.W0tmp, W.W1tmp, q, h, rng)
 
     if Z0 !== nothing
-        W.bridge(
-            out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-            rng
-        )
+        vbt_bridge!(W, out2, W.Z0tmp, W.Z1tmp, q, h, rng)
     end
 
     while (abs(t - tmid) > W.atol && depth < W.search_depth)
@@ -365,15 +387,9 @@ function search_VBT!(
         tmid = (t0 + t1) / 2
         h = t1 - t0
 
-        W.bridge(
-            out1, W.dW, nothing, W.W0tmp, W.W1tmp, q, h, nothing, nothing, nothing,
-            rng
-        )
+        vbt_bridge!(W, out1, W.W0tmp, W.W1tmp, q, h, rng)
         if Z0 !== nothing
-            W.bridge(
-                out2, W.dW, nothing, W.Z0tmp, W.Z1tmp, q, h, nothing, nothing, nothing,
-                rng
-            )
+            vbt_bridge!(W, out2, W.Z0tmp, W.Z1tmp, q, h, rng)
         end
     end
 

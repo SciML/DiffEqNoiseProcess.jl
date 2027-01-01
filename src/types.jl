@@ -1324,6 +1324,7 @@ mutable struct VirtualBrownianTree{
     W1tmp::T2tmp
     Z0tmp::T3tmp
     Z1tmp::T3tmp
+    dWtmp::T2tmp
     seeds::Vector{seedType}
     atol::tolType
     rng::RNGType
@@ -1374,25 +1375,25 @@ function VirtualBrownianTree{iip}(
     end
 
     if Zend == nothing && Z0 !== nothing
-        Zend = curW + bridge(dZ, nothing, tend - t0, nothing, nothing, nothing, rng)
+        Zend = curZ + dist(dZ, nothing, tend - t0, nothing, nothing, nothing, rng)
     end
 
     t, W,
         Z,
         seeds = create_VBT_cache(
         bridge, t0, W0, Z0, tend, Wend, Zend, rng, tree_depth,
-        search_depth
+        search_depth, iip
     )
 
     if iip
-        W0tmp, W1tmp = copy(W0), copy(Wend)
+        W0tmp, W1tmp, dWtmp = copy(W0), copy(Wend), copy(W0)
         if Z0 !== nothing
             Z0tmp, Z1tmp = copy(Z0), copy(Zend)
         else
             Z0tmp, Z1tmp = nothing, nothing
         end
     else
-        W0tmp, W1tmp, Z0tmp, Z1tmp = nothing, nothing, nothing, nothing
+        W0tmp, W1tmp, Z0tmp, Z1tmp, dWtmp = nothing, nothing, nothing, nothing, nothing
     end
 
     return VirtualBrownianTree{
@@ -1404,7 +1405,7 @@ function VirtualBrownianTree{iip}(
         iip,
     }(
         dist, bridge, t, W, W, Z, curt, curW, curZ, dt, dW, dZ, W0tmp,
-        W1tmp, Z0tmp, Z1tmp, seeds, atol, rng, tree_depth,
+        W1tmp, Z0tmp, Z1tmp, dWtmp, seeds, atol, rng, tree_depth,
         search_depth, true, reset
     )
 end
