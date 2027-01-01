@@ -48,3 +48,30 @@ end
     sol4 = solve(NoiseProblem(W4, (0.0, 1.0)); dt = 0.1)
     @test sol3.W == sol4.W
 end
+
+@testset "NoiseProblem RNG options" begin
+    W = RealWienerProcess(0.0, 0.0, 1.0; rng = Xoshiro(17))
+    tspan = (0.0, 1.0)
+    rng_seed = 999
+    rng = MersenneTwister(rng_seed)
+    reference_rng = MersenneTwister(rng_seed)
+    noise_seed = rand(reference_rng, UInt64)
+    seeded_prob = NoiseProblem(W, tspan; seed = noise_seed, rng)
+    reference = solve(seeded_prob; dt = 0.1)
+    @test rand(copy(rng), UInt64) == rand(MersenneTwister(rng_seed), UInt64)
+
+    prob = NoiseProblem(W, tspan; rng)
+    from_problem = solve(prob; dt = 0.1)
+    @test from_problem.W == reference.W
+    @test from_problem.Z == reference.Z
+    @test rand(copy(rng), UInt64) == rand(reference_rng, UInt64)
+
+    from_solve = solve(prob; dt = 0.1, rng = MersenneTwister(rng_seed))
+    @test from_solve.W == reference.W
+    @test solve(NoiseProblem(W, tspan); dt = 0.1, rng = MersenneTwister(rng_seed)).W ==
+        reference.W
+
+    W_fixed = RealWienerProcess(0.0, 0.0, 1.0; rng = Xoshiro(17), reseed = false)
+    fixed_prob = NoiseProblem(W_fixed, tspan)
+    @test solve(fixed_prob; dt = 0.1, rng).W == solve(fixed_prob; dt = 0.1).W
+end
